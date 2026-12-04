@@ -1,0 +1,113 @@
+.auth-panel {
+  display: grid;
+  gap: 1rem;
+  padding: clamp(1.25rem, 5vw, 2rem);
+  background: white;
+  border: 1px solid #d5dfd9;
+  border-radius: 1rem;
+  margin-bottom: 1rem;
+}
+
+.auth-panel h2 { margin: 0; }
+.auth-panel label { display: grid; gap: .4rem; font-weight: 600; }
+.auth-panel input, .auth-panel select {
+  width: 100%;
+  min-height: 2.75rem;
+  border: 1px solid #71877c;
+  border-radius: .4rem;
+  padding: .5rem .75rem;
+  font: inherit;
+}
+.auth-panel button, .session-button {
+  padding: .7rem 1rem;
+  border-radius: .5rem;
+  border: 0;
+  background: #175347;
+  color: white;
+  font: inherit;
+  cursor: pointer;
+}
+.session-button { margin-bottom: 1rem; }
+.auth-panel button:disabled, .session-button:disabled { opacity: .65; cursor: wait; }
+.auth-notice { padding: .8rem 1rem; border-left: 3px solid #175347; background: white; }
+
+.login-layout {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  min-height: 100svh;
+  padding: clamp(1rem, 4vw, 4rem);
+  background: #203740;
+}
+.login-slides, .login-slides::before, .login-slides span {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-position: center;
+  background-size: cover;
+}
+.login-slides {
+  z-index: -1;
+  overflow: hidden;
+}
+.login-slides::before {
+  content: "";
+  background-image: url("../../assets/login-cadastral.webp");
+}
+.login-slides span { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .login-card { animation: login-arrive .75s cubic-bezier(.16, 1, .3, 1) both; }
+  .login-slides::before { animation: landscape-drift 14s linear infinite alternate; }
+  /* Each image holds for six seconds, then dissolves over 1.5 seconds. */
+  .login-riverside {
+    background-image: url("../../assets/login-riverside.webp");
+    animation: riverside-fade 22.5s ease-in-out infinite, landscape-drift 14s linear infinite alternate-reverse;
+  }
+  .login-survey-map {
+    background-image: url("../../assets/login-survey-map.webp");
+    animation: survey-map-fade 22.5s ease-in-out infinite, landscape-drift 16s linear infinite alternate;
+  }
+}
+@keyframes login-arrive {
+  from { opacity: 0; transform: translateY(-3rem); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes landscape-drift {
+  from { transform: scale(1.04) translateX(-1%); }
+  to { transform: scale(1.14) translateX(1.5%); }
+}
+@keyframes riverside-fade {
+  0%, 26.667%, 73.333%, 100% { opacity: 0; }
+  33.333%, 66.667% { opacity: 1; }
+}
+@keyframes survey-map-fade {
+  0%, 60%, 100% { opacity: 0; }
+  66.667%, 93.333% { opacity: 1; }
+}
+.login-card {
+  container-type: inline-size;
+  min-width: 0;
+  width: min(100%, 40rem);
+  padding: clamp(1.5rem, 5vw, 4.5rem);
+  color: white;
+  background: linear-gradient(125deg, rgb(20 81 133 / 94%), rgb(14 44 76 / 94%));
+  border: 1px solid rgb(255 255 255 / 30%);
+  border-radius: 1rem;
+  box-shadow: 0 1rem 4rem rgb(4 26 44 / 35%);
+}
+.login-card h1 {
+  margin: 0 auto 2rem;
+  text-align: center;
+  font-size: min(1.5rem, 5.45cqi);
+  white-space: nowrap;
+  line-height: 1.22;
+}
+.login-content { max-width: 25rem; margin-inline: auto; }
+.login-content .auth-panel { padding: 0; margin: 0; border: 0; gap: 1.15rem; background: transparent; }
+.login-content input { min-height: 3rem; border: 0; border-radius: .75rem; color: #102c40; background: white; font-weight: 400; }
+.login-content button { min-height: 3rem; border-radius: .75rem; margin-top: .4rem; background: #daedff; color: #103b60; font-weight: 700; }
+.login-content button:hover:enabled { background: white; }
+.login-content :focus-visible { outline: 3px solid #ffe39c; outline-offset: 3px; }
+.login-content .auth-notice { border-color: #bcdfff; background: rgb(5 29 52 / 60%); }
+.login-content a { display: inline-block; margin-top: .75rem; color: white; text-underline-offset: .2em; }
