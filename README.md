@@ -131,8 +131,9 @@ Spring Boot thay các placeholder trong [application.properties](backend/src/mai
 ### Chạy bằng IntelliJ IDEA
 
 1. Mở thư mục gốc của bản clone. Nếu IDE chưa nạp Maven, nhấp phải vào [POM Backend](backend/pom.xml) và chọn **Add as Maven Project**.
-2. Chọn Project SDK là JDK 21. Tạo hoặc chọn cấu hình Run của `com.hlas.HlasApplication` thuộc module Backend.
-3. Mở **Run → Edit Configurations → Environment variables**, khai báo ba biến ở trên và giữ cấu hình Run ở máy cục bộ. Sau đó chạy từ nút Run cạnh `main` trong [HlasApplication.java](backend/src/main/java/com/hlas/HlasApplication.java).
+2. Chọn Project SDK là JDK 21. Trong **Run → Edit Configurations**, tạo cấu hình loại **Application** tên `HLAS Backend`. Chọn main class `com.hlas.HlasApplication`, classpath của module Maven `hlas` và JDK 21.
+3. Trong cấu hình `HLAS Backend`, mở **Environment variables** và khai báo đủ `HLAS_DB_URL`, `HLAS_DB_USERNAME`, `HLAS_DB_PASSWORD`. Để **Store as project file** ở trạng thái bỏ chọn để giữ cấu hình ở máy cục bộ, rồi bấm **OK**.
+4. Trên thanh công cụ IntelliJ, chọn `HLAS Backend` trong danh sách cấu hình và bấm **Run**. IntelliJ sẽ truyền ba biến môi trường từ cấu hình đã chọn vào tiến trình Backend.
 
 ### Chạy bằng PowerShell
 
@@ -193,6 +194,18 @@ GitHub Actions chạy hai job độc lập cho Backend và Frontend khi push lê
 5. Giữ file quy tắc cục bộ, mật khẩu, cấu hình IDE, dữ liệu địa chính, hồ sơ và bản sao lưu ngoài commit. Lưu dữ liệu thật ngoài repository. Các thư mục gốc `data/`, `storage/`, `backups/` được Git bỏ qua. Kiểm tra diff đã stage để bắt file bị đặt nhầm vị trí.
 
 Kiểm tra lỗ hổng dependency là lượt rà soát riêng. Dùng `npm.cmd audit` cho cây npm và có thể xem riêng runtime bằng `npm.cmd audit --omit=dev`. Với Maven, dùng `.\mvnw.cmd -B dependency:tree` để xác định đường kéo dependency vào, rồi quét bằng công cụ đã được nhóm duyệt. Báo cáo phiên bản và ảnh hưởng trước khi sửa dependency.
+
+### Bàn giao Foundation cho Linh
+
+Sau khi PR Foundation được merge vào `main`, Linh kiểm tra bản clone của mình bằng `git status --short`. Nếu working tree sạch, cập nhật `main` rồi tạo nhánh Authentication từ mốc Foundation đã hợp nhất.
+
+```powershell
+git switch main
+git pull --ff-only origin main
+git switch -c feature/authentication
+```
+
+Linh phụ trách Authentication, Authorization, quản lý hồ sơ, tài liệu, giao diện dùng chung và xuất PDF. Khoa phụ trách kiến trúc, database nghiệp vụ, GIS, AI, thẩm định và tích hợp. Hai thành viên thống nhất phạm vi file dùng chung trước khi chỉnh sửa.
 
 ## Lỗi thường gặp
 

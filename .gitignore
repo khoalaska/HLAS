@@ -2,7 +2,6 @@
 .env
 .env.*
 !.env.example
-/AGENTS.md
 .pgpass
 pgpass.conf
 application-local.properties
