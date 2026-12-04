@@ -1,4 +1,5 @@
 import { HealthStatus } from "./features/health/HealthStatus";
+import { AppraisalWorkspace } from "./features/appraisal/AppraisalWorkspace";
 import { useEffect, useRef, useState } from "react";
 import { AuthError, getSession, submitAuth, type Session } from "./features/auth/authApi";
 import { ChangePasswordForm } from "./features/auth/ChangePasswordForm";
@@ -126,6 +127,10 @@ function Workspace({ previewEnabled }: { previewEnabled: boolean }) {
         </section>
       </main>
     );
+  }
+
+  if (session.role === "APPRAISAL_SPECIALIST" && !session.mustChangePassword) {
+    return <AppraisalWorkspace busy={busy} notice={notice} onLogout={() => void submit("logout", {})} />;
   }
 
   return (
