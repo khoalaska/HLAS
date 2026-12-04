@@ -4,6 +4,7 @@ import { AuthError, getSession, submitAuth, type Session } from "./features/auth
 import { ChangePasswordForm } from "./features/auth/ChangePasswordForm";
 import { CreateAccountForm } from "./features/auth/CreateAccountForm";
 import { LoginForm } from "./features/auth/LoginForm";
+import loginCrest from "./assets/login-crest.webp";
 import "./features/auth/auth.css";
 
 export default function App() {
@@ -108,7 +109,13 @@ function Workspace({ previewEnabled }: { previewEnabled: boolean }) {
           <span className="login-survey-map" />
         </div>
         <section className="login-card" aria-labelledby="login-title">
-          <h1 id="login-title">Hệ thống hỗ trợ thẩm định địa chính</h1>
+          <div className="login-crest">
+            <img src={loginCrest} alt="Quốc huy Việt Nam" width={125} height={140} />
+          </div>
+          <header className="login-heading">
+            <p className="login-agency">ỦY BAN NHÂN DÂN PHƯỜNG HÀ AN THÀNH PHỐ QUẢNG NINH</p>
+            <h1 id="login-title">Hệ thống hỗ trợ thẩm định địa chính</h1>
+          </header>
           <div className="login-content">
             {session === undefined
               ? <p role="status">Đang kiểm tra phiên…</p>
