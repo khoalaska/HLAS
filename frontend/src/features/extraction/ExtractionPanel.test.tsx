@@ -89,7 +89,7 @@ describe("Đề xuất khai báo", () => {
     expect(extract).not.toHaveBeenCalled();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "1" } });
     read();
-    await screen.findByText("OCR vượt quá thời gian xử lý. Hãy thử với ít trang hơn.");
+    await screen.findByText("Xử lý tài liệu vượt quá thời gian cho phép. Hãy thử với ít trang hơn.");
     expect(screen.queryByText("Chưa xác định")).toBeNull();
   });
 

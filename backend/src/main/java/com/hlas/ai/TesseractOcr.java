@@ -1,6 +1,5 @@
 package com.hlas.ai;
 
-import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -16,9 +15,6 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-
-import javax.imageio.ImageIO;
-import javax.imageio.stream.MemoryCacheImageOutputStream;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -51,7 +47,8 @@ class TesseractOcr {
         this.timeout = timeout;
     }
 
-    List<Line> read(BufferedImage image) {
+    List<Line> readPng(byte[] png, int width, int height) {
+        if (Thread.currentThread().isInterrupted()) throw Failure.OCR_TIMEOUT.exception();
         List<String> command = new ArrayList<>(List.of(configuredPath(executable, false).toString(), "stdin", "stdout"));
         if (!dataDirectory.isBlank()) {
             Path directory = configuredPath(dataDirectory, true);
@@ -61,6 +58,8 @@ class TesseractOcr {
         command.addAll(List.of("-l", "vie", "--psm", "6", "-c", "tessedit_create_tsv=1"));
 
         ProcessBuilder builder = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD);
+        builder.environment().keySet().removeIf(key -> !java.util.Set.of("SYSTEMROOT", "WINDIR", "TEMP", "TMP",
+                "TMPDIR", "TESSDATA_PREFIX").contains(key.toUpperCase(java.util.Locale.ROOT)));
         builder.environment().put("OMP_THREAD_LIMIT", "1");
         if (!processes.tryAcquire()) throw Failure.EXTRACTION_BUSY.exception();
         Process process;
@@ -73,12 +72,9 @@ class TesseractOcr {
             processes.release();
             throw failure;
         }
-        process.onExit().whenComplete((ignored, failure) -> processes.release());
-
         FutureTask<Void> input = new FutureTask<>(() -> {
-            try (var stream = process.getOutputStream();
-                 var imageStream = new MemoryCacheImageOutputStream(stream)) {
-                if (!ImageIO.write(image, "png", imageStream)) throw new IOException();
+            try (var stream = process.getOutputStream()) {
+                stream.write(png);
             }
             return null;
         });
@@ -88,15 +84,17 @@ class TesseractOcr {
             }
         });
         long deadline = System.nanoTime() + timeout.toNanos();
-        Thread.startVirtualThread(input);
-        Thread.startVirtualThread(output);
+        Thread writer = null;
+        Thread reader = null;
         try {
+            writer = Thread.startVirtualThread(input);
+            reader = Thread.startVirtualThread(output);
             if (!process.waitFor(remaining(deadline), TimeUnit.NANOSECONDS)) throw Failure.OCR_TIMEOUT.exception();
             if (process.exitValue() != 0) throw Failure.OCR_FAILED.exception();
             input.get(remaining(deadline), TimeUnit.NANOSECONDS);
             byte[] tsv = output.get(remaining(deadline), TimeUnit.NANOSECONDS);
             if (tsv.length > MAX_TSV_BYTES) throw Failure.EXTRACTION_LIMIT.exception();
-            return parseTsv(new String(tsv, StandardCharsets.UTF_8), image.getWidth(), image.getHeight());
+            return parseTsv(new String(tsv, StandardCharsets.UTF_8), width, height);
         } catch (TimeoutException failure) {
             throw Failure.OCR_TIMEOUT.exception();
         } catch (InterruptedException failure) {
@@ -105,10 +103,27 @@ class TesseractOcr {
         } catch (ExecutionException failure) {
             throw Failure.OCR_FAILED.exception();
         } finally {
-            if (process.isAlive()) process.destroyForcibly();
+            ExtractionWorkerProcess.stopAndWait(process);
             input.cancel(true);
             output.cancel(true);
+            awaitStreams(writer, reader);
+            processes.release();
         }
+    }
+
+    private static void awaitStreams(Thread... streams) {
+        boolean interrupted = false;
+        for (Thread stream : streams) {
+            if (stream == null) continue;
+            while (stream.isAlive()) {
+                try {
+                    stream.join();
+                } catch (InterruptedException failure) {
+                    interrupted = true;
+                }
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
     }
 
     private static Path configuredPath(String value, boolean directory) {

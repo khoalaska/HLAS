@@ -32,7 +32,7 @@ final class ExtractionDtos {
     enum Failure {
         OCR_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "Chưa cấu hình được Tesseract hoặc bộ chữ tiếng Việt."),
         OCR_FAILED(HttpStatus.BAD_GATEWAY, "Tesseract không đọc được trang đã chọn."),
-        OCR_TIMEOUT(HttpStatus.GATEWAY_TIMEOUT, "OCR vượt quá thời gian xử lý."),
+        OCR_TIMEOUT(HttpStatus.GATEWAY_TIMEOUT, "Xử lý tài liệu vượt quá thời gian cho phép."),
         EXTRACTION_BUSY(HttpStatus.TOO_MANY_REQUESTS, "Hệ thống đang xử lý tài liệu khác."),
         DOCUMENT_UNREADABLE(HttpStatus.UNPROCESSABLE_CONTENT, "Không đọc được tài liệu."),
         EXTRACTION_LIMIT(HttpStatus.CONTENT_TOO_LARGE, "Tài liệu vượt giới hạn xử lý.");

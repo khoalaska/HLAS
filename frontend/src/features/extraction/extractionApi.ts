@@ -36,7 +36,7 @@ const extractionErrors: Record<number, string> = {
   429: "Hệ thống đang xử lý tài liệu khác. Vui lòng thử lại.",
   502: "Tesseract không đọc được trang đã chọn.",
   503: "Tesseract hoặc bộ chữ tiếng Việt chưa được cấu hình.",
-  504: "OCR vượt quá thời gian xử lý. Hãy thử với ít trang hơn.",
+  504: "Xử lý tài liệu vượt quá thời gian cho phép. Hãy thử với ít trang hơn.",
 };
 
 export function extractionError(error: unknown) {
