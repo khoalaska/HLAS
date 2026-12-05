@@ -51,7 +51,8 @@ public class SecurityConfiguration {
                 paths.matcher(HttpMethod.POST, "/api/appraisal/cases/{caseId}/documents"),
                 paths.matcher(HttpMethod.GET, "/api/appraisal/cases/{caseId}/documents/{documentId}/content"),
                 paths.matcher(HttpMethod.GET, "/api/appraisal/cases/{caseId}/documents/{documentId}/regions"),
-                paths.matcher(HttpMethod.POST, "/api/appraisal/cases/{caseId}/documents/{documentId}/regions"));
+                paths.matcher(HttpMethod.POST, "/api/appraisal/cases/{caseId}/documents/{documentId}/regions"),
+                paths.matcher(HttpMethod.POST, "/api/appraisal/cases/{caseId}/documents/{documentId}/extraction"));
 
         http.securityContext(security -> security.securityContextRepository(contexts))
                 .csrf(csrf -> csrf.csrfTokenRepository(csrfTokens))

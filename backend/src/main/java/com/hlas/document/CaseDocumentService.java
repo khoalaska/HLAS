@@ -23,7 +23,7 @@ import com.hlas.document.DocumentStorage.StagedUpload;
 import tools.jackson.databind.JsonNode;
 
 @Service
-class CaseDocumentService {
+public class CaseDocumentService {
     private final DocumentRepository documents;
     private final DocumentStorage storage;
     private final TransactionTemplate transactions;
@@ -64,7 +64,7 @@ class CaseDocumentService {
         }
     }
 
-    ResponseEntity<Resource> content(UUID ownerId, UUID caseId, UUID documentId) {
+    public ResponseEntity<Resource> content(UUID ownerId, UUID caseId, UUID documentId) {
         SavedDocument saved = documents.findDocument(caseId, documentId, ownerId);
         CaseDocument document = saved.document();
         return storage.content(saved.storageKey(), document.originalName(), document.mediaType(), true);
