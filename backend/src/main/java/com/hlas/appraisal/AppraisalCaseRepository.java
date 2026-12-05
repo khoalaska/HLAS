@@ -1,10 +1,13 @@
 package com.hlas.appraisal;
 
+import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -16,6 +19,8 @@ import tools.jackson.databind.json.JsonMapper;
 import com.hlas.appraisal.AppraisalCaseDtos.CaseStatus;
 import com.hlas.appraisal.AppraisalCaseDtos.CaseSummary;
 import com.hlas.appraisal.AppraisalCaseDtos.CoordinateInput;
+import com.hlas.appraisal.AppraisalCaseDtos.Declaration;
+import com.hlas.appraisal.AppraisalCaseDtos.DeclarationField;
 import com.hlas.appraisal.AppraisalCaseDtos.SaveCase;
 import com.hlas.appraisal.AppraisalCaseDtos.SavedCoordinates;
 import com.hlas.gis.MapDtos.AxisOrder;
@@ -166,6 +171,43 @@ class AppraisalCaseRepository {
                         uuid(rs, "dataset_version_id"), rs.getInt("srid"), AxisOrder.valueOf(rs.getString("axis_order")),
                         json.readValue(rs.getString("original_points"), new TypeReference<List<List<Double>>>() {}),
                         uuid(rs, "source_region_id"), json.readTree(rs.getString("display")))).single();
+    }
+
+    Map<DeclarationField, Declaration> declarations(UUID caseId) {
+        Map<DeclarationField, Declaration> result = new EnumMap<>(DeclarationField.class);
+        jdbc.sql("""
+                SELECT d.field_key, d.text_value, d.area_m2, d.source_region_id,
+                       CASE WHEN f.document_status <> 'REVOKED' THEN d.source_document_id END AS document_id
+                FROM hlas.case_declared_fields d
+                LEFT JOIN hlas.source_files f ON f.id = d.source_file_id
+                WHERE d.case_id = :caseId
+                """).param("caseId", caseId).query((rs, row) -> {
+                    var field = DeclarationField.valueOf(rs.getString("field_key"));
+                    var area = rs.getBigDecimal("area_m2");
+                    String value = area == null ? rs.getString("text_value") : area.toPlainString();
+                    return Map.entry(field, new Declaration(value, uuid(rs, "source_region_id"), uuid(rs, "document_id")));
+                }).list().forEach(entry -> result.put(entry.getKey(), entry.getValue()));
+        return result;
+    }
+
+    void saveDeclaration(UUID caseId, DeclarationField field, String text, BigDecimal area,
+                         UUID regionId, DocumentSource source) {
+        jdbc.sql("""
+                INSERT INTO hlas.case_declared_fields
+                    (case_id, field_key, text_value, area_m2, source_document_id, source_file_id, source_region_id)
+                VALUES (:caseId, :field, :text, :area, :document, :file, :region)
+                ON CONFLICT (case_id, field_key) DO UPDATE
+                   SET text_value = EXCLUDED.text_value, area_m2 = EXCLUDED.area_m2,
+                       source_document_id = EXCLUDED.source_document_id, source_file_id = EXCLUDED.source_file_id,
+                       source_region_id = EXCLUDED.source_region_id
+                """).param("caseId", caseId).param("field", field.name()).param("text", text).param("area", area)
+                .param("document", source == null ? null : source.documentId())
+                .param("file", source == null ? null : source.fileId()).param("region", regionId).update();
+    }
+
+    void deleteDeclaration(UUID caseId, DeclarationField field) {
+        jdbc.sql("DELETE FROM hlas.case_declared_fields WHERE case_id = :caseId AND field_key = :field")
+                .param("caseId", caseId).param("field", field.name()).update();
     }
 
     void event(UUID id, UUID actor, String event, long revision) {

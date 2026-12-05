@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Geometry } from "geojson";
 import { CoreApiError, isExpiredSession, requestError } from "../../coreApi";
-import { CaseDocumentsPanel } from "../document/CaseDocumentsPanel";
+import { CaseDocumentsPanel, type CaseDocumentRegion } from "../document/CaseDocumentsPanel";
 import type { EvidenceSelection } from "../document/EvidenceViewer";
 import { MapCanvas } from "../gis/MapCanvas";
 import {
@@ -9,13 +9,29 @@ import {
 } from "../gis/mapApi";
 import { ParcelPanel, type ParcelSelection } from "../gis/ParcelPanel";
 import { AppraisalCaseList } from "./AppraisalCaseList";
-import { readCase, saveCase, type CaseDetail, type CaseForm } from "./appraisalApi";
+import {
+  readCase, saveCase, type CaseDetail, type CaseForm, type DeclarationChanges, type DeclarationField,
+} from "./appraisalApi";
 import "./appraisal.css";
 
 const newCaseForm: CaseForm = {
   title: "", notes: null, sheetNumber: null, parcelNumber: null, status: "DRAFT",
   activeMapVersionId: null, selectedParcelVersionId: null, coordinates: null,
 };
+
+const declarationFields: readonly { key: DeclarationField; label: string }[] = [
+  { key: "LAND_USER", label: "Người sử dụng đất" },
+  { key: "LAND_TYPE", label: "Loại đất khai báo" },
+  { key: "DECLARED_AREA_M2", label: "Diện tích khai báo (m²)" },
+];
+
+interface DeclarationDraft {
+  value: string;
+  source?: CaseDocumentRegion & { label: string };
+  confirmed?: boolean;
+}
+
+type DeclarationDrafts = Partial<Record<DeclarationField, DeclarationDraft | null>>;
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -142,6 +158,9 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [evidence, setEvidence] = useState<EvidenceSelection | null>(null);
+  const [declarationDrafts, setDeclarationDrafts] = useState<DeclarationDrafts>({});
+  const [declarationTarget, setDeclarationTarget] = useState<DeclarationField | null>(null);
+  const [openRegion, setOpenRegion] = useState<CaseDocumentRegion | null>(null);
   const [coordinateSource, setCoordinateSource] = useState(
     initial?.coordinates?.sourceRegionId ? { id: initial.coordinates.sourceRegionId, label: "Vùng đã gắn trong hồ sơ" } : null,
   );
@@ -205,6 +224,8 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
   }
 
   function openEvidence(linkId: string, attributeId: string, parcelVersionId: string, datasetVersionId: string) {
+    setDeclarationTarget(null);
+    setOpenRegion(null);
     setEvidence({ linkId, attributeId, parcelVersionId, datasetVersionId });
     setRightOpen(true);
   }
@@ -230,21 +251,82 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
     setForm(current => ({ ...current, coordinates }));
   }
 
+  function editDeclaration(field: DeclarationField, value: string) {
+    // Giá trị vừa sửa cần chọn lại chứng cứ trước khi lưu.
+    setDeclarationDrafts(current => ({ ...current, [field]: { value } }));
+    setDeclarationTarget(current => current === field ? null : current);
+    setOpenRegion(null);
+    setSaveState("");
+  }
+
+  function clearDeclaration(field: DeclarationField) {
+    setDeclarationDrafts(current => ({ ...current, [field]: null }));
+    setDeclarationTarget(current => current === field ? null : current);
+    setOpenRegion(null);
+    setSaveState("");
+  }
+
+  function restoreDeclaration(field: DeclarationField) {
+    setDeclarationDrafts(current => {
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
+    setDeclarationTarget(current => current === field ? null : current);
+    setOpenRegion(null);
+    setSaveState("");
+  }
+
+  function selectDeclarationRegion(region: CaseDocumentRegion, label: string) {
+    if (!declarationTarget) return;
+    const field = declarationTarget;
+    setDeclarationDrafts(current => {
+      const draft = current[field];
+      const value = draft === undefined ? saved?.declarations?.[field]?.value : draft?.value;
+      if (!value?.trim()) return current;
+      return { ...current, [field]: { value, source: { ...region, label } } };
+    });
+    setDeclarationTarget(null);
+    setSaveState("");
+  }
+
+  function confirmDeclarationRegion(field: DeclarationField, confirmed: boolean) {
+    setDeclarationDrafts(current => {
+      const draft = current[field];
+      return draft?.source ? { ...current, [field]: { ...draft, confirmed } } : current;
+    });
+    setSaveState("");
+  }
+
+  function openDeclarationRegion(region: CaseDocumentRegion) {
+    setEvidence(null);
+    setOpenRegion(region);
+    setRightOpen(true);
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saveRequest.current || readOnly || conflict || !form.title.trim()) return;
+    const declarations = prepareDeclarations(declarationDrafts, saved?.declarations);
+    if (typeof declarations === "string") {
+      setSaveState(declarations);
+      return;
+    }
+    const nextForm = Object.keys(declarations).length ? { ...form, declarations } : form;
     const abort = new AbortController();
     saveRequest.current = abort;
     setSaveBusy(true);
     setSaveState("Đang lưu hồ sơ…");
     try {
-      const result = await saveCase(form, saved, abort.signal);
+      const result = await saveCase(nextForm, saved, abort.signal);
       if (abort.signal.aborted) return;
       if (!saved) {
         onCreated(result.id);
         return;
       }
       setSaved(result);
+      setDeclarationDrafts({});
+      setDeclarationTarget(null);
       setSaveState("Đã lưu hồ sơ.");
     } catch (failure) {
       if (abort.signal.aborted) return;
@@ -356,6 +438,54 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
                 <label>Số thửa hồ sơ<input value={form.parcelNumber ?? ""} maxLength={30}
                   onChange={event => setForm({ ...form, parcelNumber: event.currentTarget.value })} /></label>
               </div>
+              {declarationFields.map(({ key, label }) => {
+                const stored = saved?.declarations?.[key];
+                const draft = declarationDrafts[key];
+                const value = draft === undefined ? stored?.value ?? "" : draft?.value ?? "";
+                const source = draft?.source;
+                return (
+                  <div key={key} className="core-form">
+                    <label>{label}<input value={value} maxLength={255}
+                      inputMode={key === "DECLARED_AREA_M2" ? "decimal" : "text"}
+                      onChange={event => editDeclaration(key, event.currentTarget.value)} /></label>
+                    {draft === null && stored && <>
+                      <p role="status">Sẽ xóa khi lưu hồ sơ.</p>
+                      <button type="button" onClick={() => restoreDeclaration(key)}>Hoàn tác xóa {label}</button>
+                    </>}
+                    {draft !== null && <>
+                      {source ? <>
+                        <p className="core-muted">{source.label}</p>
+                        <button type="button" onClick={() => openDeclarationRegion(source)}>Mở vùng đã chọn cho {label}</button>
+                        <label><input type="checkbox" checked={draft.confirmed === true}
+                          onChange={event => confirmDeclarationRegion(key, event.currentTarget.checked)} />
+                          Xác nhận chứng cứ cho {label}
+                        </label>
+                      </> : <>
+                        {stored?.sourceRegionId ? (
+                          draft !== undefined
+                            ? <p className="core-muted">Chứng cứ đã lưu thuộc giá trị trước khi sửa. Nếu đổi giá trị, cần xác nhận lại chứng cứ.</p>
+                            : stored.documentId
+                              ? <button type="button" onClick={() => openDeclarationRegion({
+                                documentId: stored.documentId!, regionId: stored.sourceRegionId!,
+                              })}>Xem chứng cứ đã lưu: {label}</button>
+                              : <p className="core-muted">Chứng cứ đã lưu không còn khả dụng.</p>
+                        ) : value.trim() && <p className="core-muted">Chưa có chứng cứ.</p>}
+                      </>}
+                      <div className="core-actions">
+                        <button type="button" disabled={!saved || !value.trim()}
+                          aria-pressed={declarationTarget === key} onClick={() => {
+                            setEvidence(null);
+                            setDeclarationTarget(current => current === key ? null : key);
+                          }}>Chọn vùng chứng cứ cho {label}</button>
+                        {(stored || value.trim()) &&
+                          <button type="button" onClick={() => clearDeclaration(key)}>Xóa {label}</button>}
+                        {draft !== undefined &&
+                          <button type="button" onClick={() => restoreDeclaration(key)}>Hoàn tác sửa {label}</button>}
+                      </div>
+                    </>}
+                  </div>
+                );
+              })}
               <label>Ghi chú<textarea rows={3} value={form.notes ?? ""} maxLength={10000}
                 onChange={event => setForm({ ...form, notes: event.currentTarget.value })} /></label>
               <label>Trạng thái hồ sơ<select value={form.status}
@@ -372,12 +502,52 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
             <h3 id="core-documents-heading">Tài liệu hồ sơ</h3>
             <CaseDocumentsPanel caseId={saved?.id ?? null} evidence={evidence} readOnly={readOnly || saveBusy}
               onCloseEvidence={() => setEvidence(null)} onSessionExpired={onSessionExpired}
+              openRegion={openRegion} onCloseRegion={() => setOpenRegion(null)}
+              declarationTarget={declarationFields.find(item => item.key === declarationTarget)?.label ?? null}
+              onSelectDeclarationRegion={selectDeclarationRegion}
               onSelectSource={(id, label) => bindCoordinateSource({ id, label })} />
           </section>
         </aside>
       </div>
     </div>
   );
+}
+
+function normalizeDeclaredArea(value: string) {
+  if (!/^\d+(?:[.,]\d+)?$/.test(value) || !/[1-9]/.test(value)) return null;
+  const [integer, fraction = ""] = value.split(/[.,]/);
+  const normalizedInteger = integer.replace(/^0+(?=\d)/, "");
+  const normalizedFraction = fraction.replace(/0+$/, "");
+  return normalizedFraction ? normalizedInteger + "." + normalizedFraction : normalizedInteger;
+}
+
+function prepareDeclarations(drafts: DeclarationDrafts, saved: CaseDetail["declarations"]): DeclarationChanges | string {
+  const result: DeclarationChanges = {};
+  for (const { key, label } of declarationFields) {
+    const draft = drafts[key];
+    const original = saved?.[key];
+    if (draft === undefined) continue;
+    if (draft === null) {
+      if (original) result[key] = null;
+      continue;
+    }
+    const raw = draft.value.trim();
+    if (!raw && !original && !draft.source) continue;
+    if (!raw) return "Dùng nút xóa để bỏ khai báo: " + label + ".";
+    const isArea = key === "DECLARED_AREA_M2";
+    const value = isArea ? normalizeDeclaredArea(raw) : raw;
+    if (value === null) return "Diện tích khai báo phải là số lớn hơn 0, tính bằng m².";
+    const originalValue = isArea ? normalizeDeclaredArea(original?.value ?? "") : original?.value;
+    if (value === originalValue && !draft.source) continue;
+    if (!draft.source) {
+      if (original?.sourceRegionId) return "Chọn và xác nhận lại chứng cứ cho " + label + ".";
+      result[key] = { value };
+    } else {
+      if (!draft.confirmed) return "Xác nhận lại chứng cứ cho " + label + ".";
+      result[key] = { value, sourceRegionId: draft.source.regionId, confirmEvidence: true };
+    }
+  }
+  return result;
 }
 
 function ScanLinks({ versionId, onSessionExpired }: { versionId: string; onSessionExpired: () => void }) {

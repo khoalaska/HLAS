@@ -10,6 +10,22 @@ export const caseStatusLabel: Record<CaseStatus, string> = {
   COMPLETED: "Hoàn tất",
 };
 
+export type DeclarationField = "LAND_USER" | "LAND_TYPE" | "DECLARED_AREA_M2";
+
+export interface DeclarationChange {
+  value: string;
+  sourceRegionId?: string;
+  confirmEvidence?: boolean;
+}
+
+export interface SavedDeclaration {
+  value: string;
+  sourceRegionId: string | null;
+  documentId: string | null;
+}
+
+export type DeclarationChanges = Partial<Record<DeclarationField, DeclarationChange | null>>;
+
 export interface CaseForm {
   title: string;
   notes: string | null;
@@ -19,9 +35,10 @@ export interface CaseForm {
   activeMapVersionId: string | null;
   selectedParcelVersionId: string | null;
   coordinates: CoordinateInput | null;
+  declarations?: DeclarationChanges;
 }
 
-export interface CaseSummary extends Omit<CaseForm, "coordinates"> {
+export interface CaseSummary extends Omit<CaseForm, "coordinates" | "declarations"> {
   id: string;
   code: string;
   revision: number;
@@ -35,6 +52,7 @@ export interface CaseDetail extends CaseSummary {
   selectedParcelNumber: string | null;
   mapAvailability: "PUBLISHED" | "ARCHIVED" | "UNAVAILABLE" | null;
   coordinates: (CoordinateInput & { id: string; version: number; geometry: Geometry | null }) | null;
+  declarations?: Partial<Record<DeclarationField, SavedDeclaration>>;
 }
 
 interface CasePage {

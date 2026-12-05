@@ -6,23 +6,36 @@ import {
 } from "./documentApi";
 import { EvidenceViewer, locatorLabel, MediaPreview, type EvidenceSelection } from "./EvidenceViewer";
 
+export interface CaseDocumentRegion {
+  documentId: string;
+  regionId: string;
+}
+
 interface Props {
   caseId: string | null;
   evidence: EvidenceSelection | null;
   readOnly: boolean;
   onCloseEvidence: () => void;
   onSelectSource: (regionId: string, label: string) => void;
+  openRegion: CaseDocumentRegion | null;
+  onCloseRegion: () => void;
+  declarationTarget: string | null;
+  onSelectDeclarationRegion: (region: CaseDocumentRegion, label: string) => void;
   onSessionExpired: () => void;
 }
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
-export function CaseDocumentsPanel({ caseId, evidence, readOnly, onCloseEvidence, onSelectSource, onSessionExpired }: Props) {
+export function CaseDocumentsPanel({
+  caseId, evidence, readOnly, onCloseEvidence, onSelectSource, openRegion, onCloseRegion,
+  declarationTarget, onSelectDeclarationRegion, onSessionExpired,
+}: Props) {
   const [items, setItems] = useState<CaseDocument[]>([]);
   const [selected, setSelected] = useState<CaseDocument | null>(null);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
+  const activeDocument = openRegion ? items.find(item => item.id === openRegion.documentId) : selected;
 
   useEffect(() => {
     if (!caseId) return;
@@ -61,6 +74,7 @@ export function CaseDocumentsPanel({ caseId, evidence, readOnly, onCloseEvidence
       if (abort.signal.aborted) return;
       setItems(previous => [uploaded, ...previous]);
       setSelected(uploaded);
+      onCloseRegion();
       onCloseEvidence();
       form.reset();
       setStatus("Đã lưu tài liệu.");
@@ -92,26 +106,37 @@ export function CaseDocumentsPanel({ caseId, evidence, readOnly, onCloseEvidence
           </form>
         )}
         {status && <p role="status">{status}</p>}
+        {declarationTarget && <p role="status">Chọn tài liệu và vùng chứng cứ cho {declarationTarget}.</p>}
+        {openRegion && !activeDocument && items.length > 0 && <p role="status">Tài liệu chứng cứ không còn khả dụng.</p>}
         {items.length > 0 &&
           <ul className="core-doc-list" aria-label="Tài liệu đã lưu">
             {items.map(document => <li key={document.id}>
-              <button type="button" aria-pressed={selected?.id === document.id} onClick={() => setSelected(document)}>{document.originalName}</button>
+              <button type="button" aria-pressed={activeDocument?.id === document.id} onClick={() => {
+                onCloseRegion();
+                setSelected(document);
+              }}>{document.originalName}</button>
               <small>{document.documentType} · {document.provider}</small>
             </li>)}
           </ul>}
-        {caseId && selected && !evidence &&
-          <CaseDocumentDetail key={selected.id} caseId={caseId} document={selected} readOnly={readOnly}
+        {caseId && activeDocument && !evidence &&
+          <CaseDocumentDetail key={activeDocument.id} caseId={caseId} document={activeDocument} readOnly={readOnly}
+            focus={openRegion} declarationTarget={declarationTarget} onSelectDeclarationRegion={onSelectDeclarationRegion}
             onSelectSource={onSelectSource} onSessionExpired={onSessionExpired} />}
       </div>
     </>
   );
 }
 
-function CaseDocumentDetail({ caseId, document, readOnly, onSelectSource, onSessionExpired }: {
+function CaseDocumentDetail({
+  caseId, document, readOnly, focus, declarationTarget, onSelectDeclarationRegion, onSelectSource, onSessionExpired,
+}: {
   caseId: string;
   document: CaseDocument;
   readOnly: boolean;
   onSelectSource: Props["onSelectSource"];
+  focus: CaseDocumentRegion | null;
+  declarationTarget: Props["declarationTarget"];
+  onSelectDeclarationRegion: Props["onSelectDeclarationRegion"];
   onSessionExpired: Props["onSessionExpired"];
 }) {
   const [page, setPage] = useState(1);
@@ -127,7 +152,17 @@ function CaseDocumentDetail({ caseId, document, readOnly, onSelectSource, onSess
   useEffect(() => {
     const abort = new AbortController();
     void listRegions(caseId, document.id, abort.signal).then(result => {
-      if (!abort.signal.aborted) setRegions(result);
+      if (abort.signal.aborted) return;
+      setRegions(result);
+      if (focus) {
+        const region = result.find(item => item.id === focus.regionId);
+        if (region) {
+          showRegion(region);
+          setNotice("");
+        } else {
+          setNotice("Vùng chứng cứ không còn khả dụng.");
+        }
+      }
     }).catch((error: unknown) => {
       if (abort.signal.aborted) return;
       if (isExpiredSession(error)) onSessionExpired();
@@ -137,7 +172,7 @@ function CaseDocumentDetail({ caseId, document, readOnly, onSelectSource, onSess
       abort.abort();
       saving.current?.abort();
     };
-  }, [caseId, document.id, onSessionExpired]);
+  }, [caseId, document.id, focus, onSessionExpired]);
 
   function showRegion(region: DocumentRegion) {
     if ("page" in region.locator) setPage(region.locator.page);
@@ -198,6 +233,12 @@ function CaseDocumentDetail({ caseId, document, readOnly, onSelectSource, onSess
               {!readOnly && <button type="button" onClick={() => onSelectSource(region.id, document.originalName + " · " + locatorLabel(region.locatorType, region.locator))}>
                 Dùng làm nguồn tọa độ
               </button>}
+              {!readOnly && declarationTarget && <button type="button" onClick={() => {
+                onSelectDeclarationRegion(
+                  { documentId: document.id, regionId: region.id },
+                  document.originalName + " · " + locatorLabel(region.locatorType, region.locator),
+                );
+              }}>Dùng làm chứng cứ cho {declarationTarget}</button>}
             </li>
           ))}
         </ul>

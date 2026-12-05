@@ -2,6 +2,7 @@ package com.hlas.appraisal;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import jakarta.validation.Valid;
@@ -16,6 +17,12 @@ final class AppraisalCaseDtos {
 
     enum CaseStatus { DRAFT, IN_PROGRESS }
 
+    enum DeclarationField { LAND_USER, LAND_TYPE, DECLARED_AREA_M2 }
+
+    record DeclarationChange(JsonNode value, UUID sourceRegionId, Boolean confirmEvidence) {}
+
+    record Declaration(String value, UUID sourceRegionId, UUID documentId) {}
+
     record SaveCase(
             @Size(max = 255) String title,
             @Size(max = 10000) String notes,
@@ -25,7 +32,8 @@ final class AppraisalCaseDtos {
             @Positive Long revision,
             UUID activeMapVersionId,
             UUID selectedParcelVersionId,
-            @Valid CoordinateInput coordinates) {}
+            @Valid CoordinateInput coordinates,
+            Map<DeclarationField, DeclarationChange> declarations) {}
 
     record CoordinateInput(UUID datasetVersionId, Integer srid, AxisOrder axisOrder,
                            @Size(min = 3, max = 2000) List<List<Double>> points, UUID sourceRegionId) {}
@@ -47,5 +55,5 @@ final class AppraisalCaseDtos {
                       CaseStatus status, long revision, UUID activeMapVersionId, UUID selectedParcelVersionId,
                       UUID selectedParcelMapVersionId, String selectedParcelSheetNumber, String selectedParcelNumber,
                       String mapAvailability, Instant createdAt, Instant updatedAt,
-                      SavedCoordinates coordinates) {}
+                      SavedCoordinates coordinates, Map<DeclarationField, Declaration> declarations) {}
 }

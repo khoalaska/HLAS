@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AppraisalWorkspace } from "./AppraisalWorkspace";
-import type { CaseDetail } from "./appraisalApi";
+import type { CaseDetail, DeclarationChanges } from "./appraisalApi";
 
 vi.mock("../gis/MapCanvas", () => ({ MapCanvas: () => <div aria-label="Bản đồ thẩm định" /> }));
 
@@ -167,4 +167,105 @@ it("keeps declared numbers separate from parcel lookup when switching maps and s
     sheetNumber: "01", parcelNumber: "02", notes: "Ghi chú khai báo",
     selectedParcelVersionId: parcel, activeMapVersionId: otherVersion,
   });
+});
+
+
+// Kiểm tra hợp đồng gửi khai báo; Backend và migration được kiểm thử riêng.
+function declarationServer(declarations: CaseDetail["declarations"] = {}) {
+  let stored: CaseDetail = { ...fixture, declarations };
+  const path = base + "/" + id;
+  const requests = vi.fn(async (url: string, options: RequestInit = {}) => {
+    if (url === "/api/auth/csrf") return Response.json({ token: "fixture-csrf" });
+    if (url === "/api/maps" || url === path + "/documents") return Response.json([]);
+    if (url === path && options.method === "PATCH") {
+      const input = JSON.parse(String(options.body)) as { revision: number; declarations?: DeclarationChanges };
+      if (input.revision !== stored.revision) return new Response(null, { status: 409 });
+      const next = { ...stored.declarations };
+      for (const key of ["LAND_USER", "LAND_TYPE", "DECLARED_AREA_M2"] as const) {
+        const change = input.declarations?.[key];
+        if (change === null) delete next[key];
+        else if (change !== undefined) next[key] = {
+          value: change.value, sourceRegionId: change.sourceRegionId ?? null, documentId: null,
+        };
+      }
+      stored = { ...stored, declarations: next, revision: stored.revision + 1 };
+      return Response.json(stored);
+    }
+    if (url === path) return Response.json(stored);
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal("fetch", requests);
+  window.history.replaceState(null, "", "?case=" + id);
+  return requests;
+}
+
+it("saves declarations with a normalized decimal area and restores them on reopening", async () => {
+  const requests = declarationServer({ LAND_TYPE: { value: "Đất ở", sourceRegionId: null, documentId: null } });
+  const page = mount();
+  fireEvent.change(await screen.findByLabelText("Người sử dụng đất"), { target: { value: "Người kiểm thử" } });
+  fireEvent.change(screen.getByLabelText("Diện tích khai báo (m²)"), { target: { value: "0123,450" } });
+  fireEvent.click(screen.getByRole("button", { name: "Lưu hồ sơ" }));
+  await screen.findByText("Đã lưu hồ sơ.");
+  const update = requests.mock.calls.find(([, options]) => options?.method === "PATCH");
+  const body = JSON.parse(String(update?.[1]?.body));
+  expect(body.revision).toBe(1);
+  expect(body.declarations).toEqual({
+    LAND_USER: { value: "Người kiểm thử" }, DECLARED_AREA_M2: { value: "123.45" },
+  });
+  page.unmount();
+  mount();
+  expect(await screen.findByDisplayValue("Người kiểm thử")).toBeTruthy();
+  expect(screen.getByLabelText("Diện tích khai báo (m²)")).toHaveProperty("value", "123.45");
+  expect(screen.getByLabelText("Loại đất khai báo")).toHaveProperty("value", "Đất ở");
+});
+
+it("blocks invalid area without sending a save request", async () => {
+  const requests = declarationServer();
+  mount();
+  const area = await screen.findByLabelText("Diện tích khai báo (m²)");
+  for (const value of ["0", "-10", "1e3", "abc"]) {
+    fireEvent.change(area, { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu hồ sơ" }));
+    expect(screen.getByText("Diện tích khai báo phải là số lớn hơn 0, tính bằng m².")).toBeTruthy();
+  }
+  expect(requests.mock.calls.some(([, options]) => options?.method === "PATCH")).toBe(false);
+});
+
+it("does not present old evidence as evidence for an edited declaration", async () => {
+  const requests = declarationServer({ LAND_USER: {
+    value: "Tên cũ", sourceRegionId: "41000000-0000-0000-0000-000000000001",
+    documentId: "42000000-0000-0000-0000-000000000001",
+  } });
+  mount();
+  const field = await screen.findByLabelText("Người sử dụng đất");
+  const evidenceName = "Xem chứng cứ đã lưu: Người sử dụng đất";
+  expect(screen.getByRole("button", { name: evidenceName })).toBeTruthy();
+  fireEvent.change(field, { target: { value: "Tên mới" } });
+  expect(screen.queryByRole("button", { name: evidenceName })).toBeNull();
+  expect(screen.getByText(/Chứng cứ đã lưu thuộc giá trị trước khi sửa/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Lưu hồ sơ" }));
+  expect(screen.getByText("Chọn và xác nhận lại chứng cứ cho Người sử dụng đất.")).toBeTruthy();
+  expect(requests.mock.calls.some(([, options]) => options?.method === "PATCH")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Hoàn tác sửa Người sử dụng đất" }));
+  expect(field).toHaveProperty("value", "Tên cũ");
+  expect(screen.getByRole("button", { name: evidenceName })).toBeTruthy();
+});
+
+it("sends explicit deletion without changing other declarations", async () => {
+  const requests = declarationServer({
+    LAND_USER: { value: "Người kiểm thử", sourceRegionId: null, documentId: null },
+    LAND_TYPE: { value: "Đất ở", sourceRegionId: null, documentId: null },
+  });
+  const page = mount();
+  await screen.findByDisplayValue("Người kiểm thử");
+  fireEvent.click(screen.getByRole("button", { name: "Xóa Người sử dụng đất" }));
+  expect(screen.getByText("Sẽ xóa khi lưu hồ sơ.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Lưu hồ sơ" }));
+  await screen.findByText("Đã lưu hồ sơ.");
+  const update = requests.mock.calls.find(([, options]) => options?.method === "PATCH");
+  expect(JSON.parse(String(update?.[1]?.body)).declarations).toEqual({ LAND_USER: null });
+  page.unmount();
+  mount();
+  expect(await screen.findByDisplayValue("Đất ở")).toBeTruthy();
+  expect(screen.getByLabelText("Người sử dụng đất")).toHaveProperty("value", "");
 });

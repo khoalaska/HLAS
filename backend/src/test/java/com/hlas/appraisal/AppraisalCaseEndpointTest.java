@@ -1,6 +1,7 @@
 package com.hlas.appraisal;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
@@ -83,7 +84,7 @@ class AppraisalCaseEndpointTest {
         MockHttpSession session = session();
         when(auth.requireAppraisalSpecialist("fixture-session")).thenReturn(ACTOR);
         when(cases.create(eq(ACTOR), any(SaveCase.class))).thenReturn(new CaseDetail(CASE_ID, "HLAS-1",
-                "Hồ sơ tổng hợp", null, null, null, CaseStatus.DRAFT, 1, null, null, null, null, null, null, null, null, null));
+                "Hồ sơ tổng hợp", null, null, null, CaseStatus.DRAFT, 1, null, null, null, null, null, null, null, null, null, Map.of()));
         String token = csrf(session);
         mvc.perform(post(BASE).session(session).header("X-CSRF-TOKEN", token).contentType(MediaType.APPLICATION_JSON)
                 .content("""
