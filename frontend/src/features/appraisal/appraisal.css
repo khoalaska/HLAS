@@ -178,6 +178,12 @@
 .core-scan { margin: .6rem 0; color: #284c3b; font-size: .88rem; }
 .core-scan summary { cursor: pointer; }
 .core-case-form { margin-top: .8rem; }
+/* Tái dùng ParcelPanel, mỗi vùng chỉ hiển thị công cụ của nó. */
+.core-parcel-lookup > form.core-section,
+.core-coordinate-tools > :not(form.core-section) { display: none; }
+.core-comparison { margin-top: .9rem; }
+.core-comparison caption { padding-bottom: .35rem; text-align: left; font-weight: 650; }
+.core-comparison th { width: 35%; }
 .core-doc-list { list-style: none; padding: 0; margin: .75rem 0; }
 .core-doc-list li { padding: .4rem 0; border-bottom: 1px solid var(--core-line); }
 .core-doc-list small { display: block; margin-top: .3rem; color: var(--core-muted); }

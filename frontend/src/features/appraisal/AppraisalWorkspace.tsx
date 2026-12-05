@@ -157,6 +157,7 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
   const versionId = selection ? selection.versionId : form.activeMapVersionId;
   const version = group?.publishedVersions.find(item => item.id === versionId) ?? null;
   const pinnedMissing = Boolean(form.activeMapVersionId && groups.length && !pinnedGroup);
+  const currentLookup = selected && selected.versionId === version?.id ? selected : null;
 
   useEffect(() => {
     const abort = new AbortController();
@@ -188,6 +189,7 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
 
   function browse(nextGroup: MapGroup, nextVersionId: string | null) {
     setSelection({ groupCode: nextGroup.code, versionId: nextVersionId });
+    if (nextVersionId !== version?.id) setEvidence(null);
     if (nextVersionId && !readOnly) setForm(current => ({ ...current, activeMapVersionId: nextVersionId }));
   }
 
@@ -198,9 +200,13 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
       sheetNumber: parcel.sheetNumber, parcelNumber: parcel.parcelNumber,
     });
     setEvidence(null);
-    setForm(current => ({
-      ...current, selectedParcelVersionId: parcel.id, sheetNumber: parcel.sheetNumber, parcelNumber: parcel.parcelNumber,
-    }));
+    // Giữ số hiệu khai báo độc lập với thửa tra cứu.
+    setForm(current => ({ ...current, selectedParcelVersionId: parcel.id }));
+  }
+
+  function openEvidence(linkId: string, attributeId: string, parcelVersionId: string, datasetVersionId: string) {
+    setEvidence({ linkId, attributeId, parcelVersionId, datasetVersionId });
+    setRightOpen(true);
   }
 
   function selectFeature(feature: MapFeature) {
@@ -262,22 +268,29 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
           <button type="button" aria-expanded={leftOpen} aria-controls="core-local"
             onClick={() => setLeftOpen(open => !open)}>Dữ liệu địa chính</button>
           <button type="button" aria-expanded={rightOpen} aria-controls="core-documents"
-            onClick={() => setRightOpen(open => !open)}>Tài liệu hồ sơ</button>
+            onClick={() => setRightOpen(open => !open)}>Hồ sơ nộp</button>
         </div>
       </div>
       <div className="core-grid" data-left={leftOpen} data-right={rightOpen}>
         <aside id="core-local" className="core-panel" aria-label="Dữ liệu địa chính" hidden={!leftOpen}>
           <h2>Dữ liệu địa chính</h2>
-          <ParcelPanel group={group} version={version} mapGroups={groups} selected={selected} coordinates={form.coordinates}
-            coordinateSource={coordinateSource} readOnly={readOnly || saveBusy} onSelectParcel={selectParcel}
-            onCoordinates={applyCoordinates} onSessionExpired={onSessionExpired}
-            onClearCoordinateSource={() => bindCoordinateSource(null)}
-            onEvidence={(linkId, attributeId, parcelVersionId, datasetVersionId) => {
-              setEvidence({ linkId, attributeId, parcelVersionId, datasetVersionId });
-              setRightOpen(true);
-            }} />
+          <div className="core-parcel-lookup">
+            <ParcelPanel group={group} version={version} mapGroups={[]} selected={currentLookup} coordinates={null}
+              coordinateSource={null} readOnly={readOnly || saveBusy} onSelectParcel={selectParcel}
+              onCoordinates={() => undefined} onClearCoordinateSource={() => undefined}
+              onSessionExpired={onSessionExpired} onEvidence={openEvidence} />
+          </div>
+          {!currentLookup && <p className="core-muted">Chưa có thửa tra cứu trong nguồn đang xem.</p>}
+          <table className="core-table core-comparison">
+            <caption>Đối chiếu số hiệu</caption>
+            <tbody>
+              <tr><th scope="row">Số tờ</th><td>{compareIdentifier(form.sheetNumber, currentLookup?.sheetNumber)}</td></tr>
+              <tr><th scope="row">Số thửa</th><td>{compareIdentifier(form.parcelNumber, currentLookup?.parcelNumber)}</td></tr>
+            </tbody>
+          </table>
+          <p className="core-muted">Kết quả so sánh theo số hiệu đã nhập. Việc xác nhận cùng thửa hoặc thời kỳ cần căn cứ riêng.</p>
         </aside>
-        <section className="core-center" aria-label="Bản đồ và thông tin hồ sơ">
+        <section className="core-center" aria-label="Bản đồ và tọa độ">
           <div className="core-map-tools">
             <div className="core-fields-two">
               <label>Nhóm bản đồ
@@ -323,9 +336,18 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
             {showAnalysis && <span><i className="core-key-analysis" /> Ranh giới tra cứu</span>}
           </div>
           {version && <ScanLinks key={version.id} versionId={version.id} onSessionExpired={onSessionExpired} />}
+          <div className="core-coordinate-tools">
+            <ParcelPanel group={null} version={null} mapGroups={groups} selected={null} coordinates={form.coordinates}
+              coordinateSource={coordinateSource} readOnly={readOnly || saveBusy} onSelectParcel={selectParcel}
+              onCoordinates={applyCoordinates} onSessionExpired={onSessionExpired}
+              onClearCoordinateSource={() => bindCoordinateSource(null)} onEvidence={openEvidence} />
+          </div>
+        </section>
+        <aside id="core-documents" className="core-panel" aria-label="Hồ sơ nộp" hidden={!rightOpen}>
+          <h2>Hồ sơ nộp</h2>
           <form className="core-form core-case-form" onSubmit={event => void submit(event)}>
             <fieldset className="core-fieldset" disabled={readOnly || saveBusy}>
-              <legend>Thông tin hồ sơ</legend>
+              <legend>Thông tin khai báo</legend>
               <label>Nội dung thẩm định<input value={form.title} required maxLength={255}
                 onChange={event => setForm({ ...form, title: event.currentTarget.value })} /></label>
               <div className="core-fields-two">
@@ -346,12 +368,12 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
             {saveState && <p role="status">{saveState}</p>}
             {conflict && <button type="button" onClick={onReload}>Tải bản đã lưu mới nhất</button>}
           </form>
-        </section>
-        <aside id="core-documents" className="core-panel" aria-label="Tài liệu hồ sơ" hidden={!rightOpen}>
-          <h2>Tài liệu hồ sơ</h2>
-          <CaseDocumentsPanel caseId={saved?.id ?? null} evidence={evidence} readOnly={readOnly || saveBusy}
-            onCloseEvidence={() => setEvidence(null)} onSessionExpired={onSessionExpired}
-            onSelectSource={(id, label) => bindCoordinateSource({ id, label })} />
+          <section className="core-section" aria-labelledby="core-documents-heading">
+            <h3 id="core-documents-heading">Tài liệu hồ sơ</h3>
+            <CaseDocumentsPanel caseId={saved?.id ?? null} evidence={evidence} readOnly={readOnly || saveBusy}
+              onCloseEvidence={() => setEvidence(null)} onSessionExpired={onSessionExpired}
+              onSelectSource={(id, label) => bindCoordinateSource({ id, label })} />
+          </section>
         </aside>
       </div>
     </div>
@@ -392,12 +414,20 @@ function ScanLinks({ versionId, onSessionExpired }: { versionId: string; onSessi
   );
 }
 
+function compareIdentifier(declared: string | null, lookedUp: string | null | undefined) {
+  const identifier = declared?.trim();
+  if (!identifier && !lookedUp) return "Chưa có số hiệu ở cả hai nguồn";
+  if (!identifier) return "Chưa có số hiệu khai báo";
+  if (!lookedUp) return "Chưa có số hiệu tra cứu";
+  return identifier === lookedUp ? "Trùng số hiệu" : "Khác số hiệu";
+}
+
 function savedParcel(item: CaseDetail | null): ParcelSelection | null {
   if (!item?.selectedParcelVersionId || !item.selectedParcelMapVersionId) return null;
   return {
     id: item.selectedParcelVersionId, versionId: item.selectedParcelMapVersionId, geometry: null,
-    sheetNumber: item.selectedParcelSheetNumber ?? item.sheetNumber,
-    parcelNumber: item.selectedParcelNumber ?? item.parcelNumber,
+    sheetNumber: item.selectedParcelSheetNumber,
+    parcelNumber: item.selectedParcelNumber,
   };
 }
 
