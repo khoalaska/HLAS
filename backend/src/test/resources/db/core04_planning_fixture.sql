@@ -20,6 +20,7 @@ DECLARE
     dataset_id uuid;
     original_file_id uuid;
     region_id uuid;
+    coverage_region_id uuid;
     source_name text;
     seed_payload text;
     target_case record;
@@ -48,7 +49,6 @@ BEGIN
 
     -- Phạm vi phủ tổng hợp độc lập với ranh từng vùng quy hoạch.
     common_metadata := jsonb_build_object(
-        'core04_fixture', jsonb_build_object('coverage_bounds_projected', bounds),
         'area_crs_review', jsonb_build_object(
             'srid', fixture_srid,
             'reference', 'Tọa độ tổng hợp EPSG:32648 theo thứ tự Đông, Bắc',
@@ -91,9 +91,24 @@ BEGIN
         INSERT INTO hlas.dataset_sources (dataset_version_id, source_file_id, source_role)
         VALUES (version_ids[group_index], original_file_id, 'ORIGINAL');
 
+        INSERT INTO hlas.source_regions (source_file_id, locator_type, locator, extraction_method, created_by)
+        VALUES (original_file_id, 'CAD_ENTITY',
+                jsonb_build_object('v', 1, 'entity_handles', jsonb_build_array('C1')), 'MANUAL', fixture_actor)
+        RETURNING id INTO coverage_region_id;
+        UPDATE hlas.dataset_versions
+        SET quality_metadata = quality_metadata || jsonb_build_object('planning_coverage', jsonb_build_object(
+            'complete', true, 'verifiedBy', fixture_actor, 'sourceRegionId', coverage_region_id,
+            'reference', 'Vùng phủ được xác định độc lập trong fixture tổng hợp',
+            'srid', fixture_srid,
+            'geometry', public.ST_AsGeoJSON(public.ST_MakeEnvelope(
+                bounds[1], bounds[2], bounds[3], bounds[4], fixture_srid), 15, 0)::jsonb
+        ))
+        WHERE id = version_ids[group_index];
+
         FOR zone IN
             SELECT * FROM (VALUES
                 (1, 'PARTIAL', 'DGT', 'A1', public.ST_MakeEnvelope(500000, 2310000, 500005, 2310005, fixture_srid)),
+                (1, 'PARTIAL_DUP', 'DGT', 'A7', public.ST_MakeEnvelope(500001, 2310001, 500003, 2310003, fixture_srid)),
                 (2, 'FULL', 'ODT', 'A2', public.ST_MakeEnvelope(499999, 2309999, 500011, 2310011, fixture_srid)),
                 (3, 'HOLE', 'DTS', 'A3', public.ST_GeomFromText(
                     'POLYGON((500000 2310000,500010 2310000,500010 2310010,500000 2310010,500000 2310000),'
@@ -139,6 +154,7 @@ BEGIN
         ('CORE04-NO-HIT', 500020),
         ('CORE04-TOUCH', 500040),
         ('CORE04-OVERLAP', 500060),
+        ('CORE04-PARTLY-COVERED', 500075),
         ('CORE04-OUTSIDE', 500090)
     ) AS input(case_code, west)
     LOOP
@@ -179,7 +195,7 @@ BEGIN
             CASE WHEN status.result_state = 'ANALYZED' THEN measured.zone_count END AS actual_zones,
             CASE WHEN status.result_state = 'ANALYZED' THEN measured.touch_count END AS actual_touches
         FROM (VALUES
-            ('PARTIAL', 'CORE04-MAIN', version_ids[1], 'ANALYZED', 25, 25, 1, 0),
+            ('PARTIAL', 'CORE04-MAIN', version_ids[1], 'ANALYZED', 25, 29, 2, 0),
             ('FULL', 'CORE04-MAIN', version_ids[2], 'ANALYZED', 100, 100, 1, 0),
             ('HOLE', 'CORE04-MAIN', version_ids[3], 'ANALYZED', 64, 64, 1, 0),
             ('NO_HIT', 'CORE04-NO-HIT', version_ids[3], 'ANALYZED', 0, 0, 0, 0),
@@ -194,15 +210,14 @@ BEGIN
         JOIN hlas.case_inputs input ON input.id = fixture_case.current_input_id
         LEFT JOIN hlas.dataset_versions planning_version ON planning_version.id = expected.version_id
         CROSS JOIN LATERAL (
-            SELECT planning_version.quality_metadata #> '{core04_fixture,coverage_bounds_projected}' AS extent
+            SELECT planning_version.quality_metadata #> '{planning_coverage,geometry}' AS footprint,
+                   (planning_version.quality_metadata #>> '{planning_coverage,srid}')::integer AS srid
         ) coverage
         CROSS JOIN LATERAL (
             SELECT CASE WHEN planning_version.status = 'PUBLISHED' AND public.ST_Covers(
-                public.ST_MakeEnvelope(
-                    (coverage.extent ->> 0)::double precision, (coverage.extent ->> 1)::double precision,
-                    (coverage.extent ->> 2)::double precision, (coverage.extent ->> 3)::double precision,
-                    planning_version.srid
-                ), input.source_geometry
+                public.ST_GeomFromGeoJSON(coverage.footprint || jsonb_build_object(
+                    'crs', jsonb_build_object('type', 'name', 'properties',
+                        jsonb_build_object('name', 'EPSG:' || coverage.srid)))), input.source_geometry
             ) THEN 'ANALYZED' ELSE 'INSUFFICIENT_DATA' END AS result_state
         ) status
         CROSS JOIN LATERAL (

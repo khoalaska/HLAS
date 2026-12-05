@@ -47,6 +47,7 @@ public class SecurityConfiguration {
                 paths.matcher(HttpMethod.POST, "/api/appraisal/cases"),
                 paths.matcher(HttpMethod.GET, "/api/appraisal/cases/{caseId}"),
                 paths.matcher(HttpMethod.PATCH, "/api/appraisal/cases/{caseId}"),
+                paths.matcher(HttpMethod.POST, "/api/appraisal/cases/{caseId}/planning-analysis"),
                 paths.matcher(HttpMethod.GET, "/api/appraisal/cases/{caseId}/documents"),
                 paths.matcher(HttpMethod.POST, "/api/appraisal/cases/{caseId}/documents"),
                 paths.matcher(HttpMethod.GET, "/api/appraisal/cases/{caseId}/documents/{documentId}/content"),

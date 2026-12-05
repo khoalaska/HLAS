@@ -59,3 +59,22 @@ class AppraisalCaseController {
         return auth.requireAppraisalSpecialist(authentication == null ? null : authentication.getPrincipal());
     }
 }
+
+@RestController
+@RequestMapping("/api/appraisal/cases/{id}/planning-analysis")
+class PlanningAnalysisController {
+    private final AuthService auth;
+    private final PlanningAnalysisService planning;
+
+    PlanningAnalysisController(AuthService auth, PlanningAnalysisService planning) {
+        this.auth = auth;
+        this.planning = planning;
+    }
+
+    @PostMapping
+    PlanningAnalysisDtos.Result analyze(Authentication authentication, @PathVariable UUID id,
+                                        @Valid @RequestBody PlanningAnalysisDtos.Request request) {
+        UUID actor = auth.requireAppraisalSpecialist(authentication == null ? null : authentication.getPrincipal());
+        return planning.analyze(actor, id, request);
+    }
+}

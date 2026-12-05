@@ -20,6 +20,7 @@ import { readViewport, versionPath, type MapFeature, type MapVersion } from "./m
 interface Props {
   version: MapVersion | null;
   targetGeometry: Geometry | null;
+  evidenceFocus?: Geometry | null;
   panelLayout: string;
   showAnalysis: boolean;
   opacity: number;
@@ -31,12 +32,13 @@ const displayProjection = "EPSG:3857";
 const displayOptions = { dataProjection: "EPSG:4326", featureProjection: displayProjection };
 const geojson = new GeoJSON();
 
-export function MapCanvas({ version, targetGeometry, panelLayout, showAnalysis, opacity, onFeatureSelect, onSessionExpired }: Props) {
+export function MapCanvas({ version, targetGeometry, evidenceFocus, panelLayout, showAnalysis, opacity, onFeatureSelect, onSessionExpired }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const mapRef = useRef<OlMap | null>(null);
   const sourceLayers = useRef<LayerGroup | null>(null);
   const analysisSource = useRef<VectorSource | null>(null);
   const targetSource = useRef<VectorSource | null>(null);
+  const evidenceSource = useRef<VectorSource | null>(null);
   const onSelect = useRef(onFeatureSelect);
   const [bbox, setBbox] = useState<[number, number, number, number] | null>(null);
   const [sourceError, setSourceError] = useState("");
@@ -51,6 +53,7 @@ export function MapCanvas({ version, targetGeometry, panelLayout, showAnalysis, 
     const originals = new LayerGroup();
     const analysis = new VectorSource();
     const target = new VectorSource();
+    const evidence = new VectorSource();
     const analysisLayer = new VectorLayer({
       source: analysis,
       style: new Style({
@@ -63,6 +66,13 @@ export function MapCanvas({ version, targetGeometry, panelLayout, showAnalysis, 
       layers: [
         originals,
         analysisLayer,
+        new VectorLayer({
+          source: evidence,
+          style: new Style({
+            fill: new Fill({ color: "#712cb833" }),
+            stroke: new Stroke({ color: "#712cb8", width: 4 }),
+          }),
+        }),
         new VectorLayer({
           source: target,
           style: new Style({
@@ -78,6 +88,7 @@ export function MapCanvas({ version, targetGeometry, panelLayout, showAnalysis, 
     sourceLayers.current = originals;
     analysisSource.current = analysis;
     targetSource.current = target;
+    evidenceSource.current = evidence;
     // Chỉ lấy hình học theo vùng đang xem, sau khi thao tác bản đồ kết thúc.
     map.on("moveend", () => {
       const size = map.getSize();
@@ -103,6 +114,7 @@ export function MapCanvas({ version, targetGeometry, panelLayout, showAnalysis, 
       sourceLayers.current = null;
       analysisSource.current = null;
       targetSource.current = null;
+      evidenceSource.current = null;
     };
   }, []);
 
@@ -143,6 +155,18 @@ export function MapCanvas({ version, targetGeometry, panelLayout, showAnalysis, 
       if (geometry) overlay.addFeature(new Feature(geometry));
     }
   }, [targetGeometry]);
+
+  useEffect(() => {
+    const source = evidenceSource.current;
+    const map = mapRef.current;
+    source?.clear();
+    if (!evidenceFocus || !source || !map) return;
+    // Định vị vùng chứng cứ dẫn xuất trên lớp riêng, giữ nguyên polygon mục tiêu.
+    const geometry = geojson.readGeometry(evidenceFocus, displayOptions);
+    if (!geometry) return;
+    source.addFeature(new Feature(geometry));
+    map.getView().fit(geometry.getExtent(), { padding: [30, 30, 30, 30], maxZoom: 21 });
+  }, [evidenceFocus]);
 
   useEffect(() => {
     const overlay = analysisSource.current;

@@ -1,4 +1,5 @@
 import type { Geometry } from "geojson";
+import type { PlanningResults } from "../assessment/AssessmentSummary";
 import { jsonBody, requestCore } from "../../coreApi";
 import type { CoordinateInput } from "../gis/mapApi";
 
@@ -61,6 +62,45 @@ interface CasePage {
 }
 
 const basePath = "/api/appraisal/cases";
+
+export const planningGroups = [
+  { code: "GENERAL_PLANNING", label: "Quy hoạch chung" },
+  { code: "ZONING_PLANNING", label: "Quy hoạch phân khu" },
+  { code: "LAND_USE_PLANNING", label: "Quy hoạch sử dụng đất" },
+] as const;
+export type PlanningGroup = typeof planningGroups[number]["code"];
+export type PlanningVersions = Partial<Record<PlanningGroup, string | null>>;
+
+export interface PlanningMapPosition {
+  datasetVersionId: string;
+  featureId: string;
+  geometry: Geometry;
+  cadSource: { sourceFileId: string; sourceRegionId: string; entityHandles: string[] } | null;
+}
+
+export interface PlanningAnalysis {
+  caseId: string;
+  revision: number;
+  inputId: string | null;
+  planningResults: PlanningResults;
+  warnings: {
+    group: PlanningGroup;
+    firstLandUseCode: string;
+    secondLandUseCode: string;
+    overlapAreaM2: number;
+  }[];
+  mapPositions: PlanningMapPosition[];
+}
+
+export async function analyzePlanning(
+  saved: CaseDetail, versions: PlanningVersions, signal: AbortSignal,
+): Promise<PlanningAnalysis> {
+  const path = basePath + "/" + encodeURIComponent(saved.id) + "/planning-analysis";
+  const body = { revision: saved.revision, inputId: saved.coordinates?.id ?? null, versions };
+  const response = await requestCore(path, { ...jsonBody("POST", body), signal });
+  return response.json();
+}
+
 
 export async function listCases(query: string, status: string, cursor: string | null, signal?: AbortSignal): Promise<CasePage> {
   const params = new URLSearchParams();

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Geometry } from "geojson";
+import { AssessmentSummary, type MapEvidencePosition } from "../assessment/AssessmentSummary";
 import { CoreApiError, isExpiredSession, requestError } from "../../coreApi";
 import { CaseDocumentsPanel, type CaseDocumentRegion } from "../document/CaseDocumentsPanel";
 import type { EvidenceSelection } from "../document/EvidenceViewer";
@@ -10,7 +11,8 @@ import {
 import { ParcelPanel, type ParcelSelection } from "../gis/ParcelPanel";
 import { AppraisalCaseList } from "./AppraisalCaseList";
 import {
-  readCase, saveCase, type CaseDetail, type CaseForm, type DeclarationChanges, type DeclarationField,
+  analyzePlanning, planningGroups, readCase, saveCase, type CaseDetail, type CaseForm, type DeclarationChanges,
+  type DeclarationField, type PlanningAnalysis, type PlanningGroup, type PlanningMapPosition, type PlanningVersions,
 } from "./appraisalApi";
 import "./appraisal.css";
 
@@ -140,6 +142,16 @@ const availability = {
   PUBLISHED_NO_DISPLAY: "Chưa có bản đồ nguồn sẵn sàng hiển thị",
 };
 
+type PlanningRun =
+  | { key: string; state: "loading" }
+  | { key: string; state: "error"; message: string }
+  | { key: string; state: "ready"; result: PlanningAnalysis };
+
+function coordinateKey(input: CoordinateInput | null) {
+  if (!input) return "";
+  return JSON.stringify([input.datasetVersionId, input.srid, input.axisOrder, input.points]);
+}
+
 function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: {
   initial: CaseDetail | null;
   onCreated: (id: string) => void;
@@ -170,6 +182,10 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
   const [saveBusy, setSaveBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
   const saveRequest = useRef<AbortController | null>(null);
+  const [planningChoices, setPlanningChoices] = useState<PlanningVersions>({});
+  const [planningRun, setPlanningRun] = useState<PlanningRun | null>(null);
+  const [mapFocus, setMapFocus] = useState<PlanningMapPosition | null>(null);
+  const planningRequest = useRef<AbortController | null>(null);
   const readOnly = saved?.status === "COMPLETED";
   const pinnedGroup = groups.find(item => item.publishedVersions.some(version => version.id === form.activeMapVersionId));
   const group = selection ? groups.find(item => item.code === selection.groupCode) ?? null : pinnedGroup ?? groups[0] ?? null;
@@ -177,6 +193,62 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
   const version = group?.publishedVersions.find(item => item.id === versionId) ?? null;
   const pinnedMissing = Boolean(form.activeMapVersionId && groups.length && !pinnedGroup);
   const currentLookup = selected && selected.versionId === version?.id ? selected : null;
+  const versions: PlanningVersions = {};
+  for (const item of planningGroups) {
+    const available = groups.find(candidate => candidate.code === item.code);
+    const chosen = planningChoices[item.code];
+    versions[item.code] = chosen === undefined ? available?.defaultVersionId ?? null
+      : available?.publishedVersions.some(candidate => candidate.id === chosen) ? chosen : null;
+  }
+  const savedCoordinates = saved?.coordinates ?? null;
+  const inputChanged = coordinateKey(form.coordinates) !== coordinateKey(savedCoordinates);
+  const planningKey = saved && !inputChanged
+    ? JSON.stringify([saved.id, saved.revision, savedCoordinates?.id ?? null, versions])
+    : null;
+  const currentPlanning = planningRun?.key === planningKey ? planningRun : null;
+  const planningResult = currentPlanning?.state === "ready" ? currentPlanning.result : undefined;
+
+  useEffect(() => {
+    return () => planningRequest.current?.abort();
+  }, [planningKey]);
+
+  function choosePlanningVersion(code: PlanningGroup, id: string | null) {
+    planningRequest.current?.abort();
+    setPlanningRun(null);
+    setMapFocus(null);
+    setPlanningChoices(current => ({ ...current, [code]: id }));
+  }
+
+  async function runPlanning() {
+    if (!saved || !planningKey || !savedCoordinates || saveBusy || currentPlanning?.state === "loading") return;
+    planningRequest.current?.abort();
+    const abort = new AbortController();
+    planningRequest.current = abort;
+    setMapFocus(null);
+    setPlanningRun({ key: planningKey, state: "loading" });
+    try {
+      const result = await analyzePlanning(saved, versions, abort.signal);
+      if (abort.signal.aborted || planningRequest.current !== abort) return;
+      if (result.caseId !== saved.id || result.revision !== saved.revision || result.inputId !== savedCoordinates.id) {
+        setPlanningRun({ key: planningKey, state: "error", message: "Kết quả không còn khớp hồ sơ đang mở." });
+        return;
+      }
+      setPlanningRun({ key: planningKey, state: "ready", result });
+    } catch (failure: unknown) {
+      if (abort.signal.aborted || planningRequest.current !== abort) return;
+      if (isExpiredSession(failure)) onSessionExpired();
+      setPlanningRun({ key: planningKey, state: "error", message: requestError(failure) });
+    }
+  }
+
+  function openMapPosition(position: MapEvidencePosition) {
+    const sourceGroup = groups.find(item => item.publishedVersions.some(item => item.id === position.datasetVersionId));
+    const focus = planningResult?.mapPositions.find(item =>
+      item.datasetVersionId === position.datasetVersionId && item.featureId === position.featureId);
+    if (!sourceGroup || !focus) return;
+    setSelection({ groupCode: sourceGroup.code, versionId: focus.datasetVersionId });
+    setMapFocus({ ...focus });
+  }
 
   useEffect(() => {
     const abort = new AbortController();
@@ -207,6 +279,7 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
   useEffect(() => () => saveRequest.current?.abort(), []);
 
   function browse(nextGroup: MapGroup, nextVersionId: string | null) {
+    setMapFocus(null);
     setSelection({ groupCode: nextGroup.code, versionId: nextVersionId });
     if (nextVersionId !== version?.id) setEvidence(null);
     if (nextVersionId && !readOnly) setForm(current => ({ ...current, activeMapVersionId: nextVersionId }));
@@ -247,6 +320,11 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
   }
 
   function applyCoordinates(coordinates: CoordinateInput | null, geometry: Geometry | null) {
+    if (coordinateKey(coordinates) !== coordinateKey(form.coordinates)) {
+      planningRequest.current?.abort();
+      setPlanningRun(null);
+      setMapFocus(null);
+    }
     setCoordinateGeometry(geometry);
     setForm(current => ({ ...current, coordinates }));
   }
@@ -411,6 +489,7 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
             </div>
           </div>
           <MapCanvas version={version} targetGeometry={coordinateGeometry ?? selected?.geometry ?? null}
+            evidenceFocus={planningResult && mapFocus && mapFocus.datasetVersionId === version?.id ? mapFocus.geometry : null}
             panelLayout={String(leftOpen) + String(rightOpen)} showAnalysis={showAnalysis} opacity={opacity}
             onFeatureSelect={selectFeature} onSessionExpired={onSessionExpired} />
           <div className="core-legend" aria-label="Chú giải bản đồ">
@@ -498,6 +577,39 @@ function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: 
             {saveState && <p role="status">{saveState}</p>}
             {conflict && <button type="button" onClick={onReload}>Tải bản đã lưu mới nhất</button>}
           </form>
+          {saved && <section className="core-section" aria-label="Phân tích quy hoạch hồ sơ">
+            <h3>Phân tích quy hoạch</h3>
+            {!savedCoordinates || inputChanged
+              ? <p className="core-muted">Lưu tọa độ thửa mục tiêu trước khi phân tích.</p>
+              : null}
+            {planningGroups.map(item => (
+              <label key={item.code}>{item.label}
+                <select value={versions[item.code] ?? ""} onChange={event =>
+                  choosePlanningVersion(item.code, event.currentTarget.value || null)}>
+                  <option value="">Chưa có phiên bản được chọn</option>
+                  {groups.find(candidate => candidate.code === item.code)?.publishedVersions.map(item =>
+                    <option key={item.id} value={item.id}>Phiên bản {item.versionNumber}</option>)}
+                </select>
+              </label>
+            ))}
+            <button type="button" onClick={() => void runPlanning()}
+              disabled={!savedCoordinates || inputChanged || saveBusy || currentPlanning?.state === "loading"}>
+              Phân tích quy hoạch
+            </button>
+            {currentPlanning?.state === "loading" && <p role="status">Đang phân tích…</p>}
+            {currentPlanning?.state === "error" && <p role="alert">{currentPlanning.message}</p>}
+            {planningResult?.warnings.map(warning => (
+              <p className="core-warning" key={JSON.stringify(warning)}>
+                {planningGroups.find(item => item.code === warning.group)?.label}: {warning.firstLandUseCode}
+                {" và "}{warning.secondLandUseCode} chồng {new Intl.NumberFormat("vi-VN", {
+                  maximumFractionDigits: 3,
+                }).format(warning.overlapAreaM2)} m².
+              </p>
+            ))}
+            <AssessmentSummary caseDetail={saved} planningResults={planningResult?.planningResults}
+              onOpenEvidence={item => openEvidence(item.linkId, item.attributeId, item.parcelVersionId, item.datasetVersionId)}
+              onOpenDocumentRegion={openDeclarationRegion} onOpenMapPosition={openMapPosition} />
+          </section>}
           <section className="core-section" aria-labelledby="core-documents-heading">
             <h3 id="core-documents-heading">Tài liệu hồ sơ</h3>
             <CaseDocumentsPanel caseId={saved?.id ?? null} evidence={evidence} readOnly={readOnly || saveBusy}

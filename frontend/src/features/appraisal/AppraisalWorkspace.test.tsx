@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AppraisalWorkspace } from "./AppraisalWorkspace";
 import type { CaseDetail, DeclarationChanges } from "./appraisalApi";
 
-vi.mock("../gis/MapCanvas", () => ({ MapCanvas: () => <div aria-label="Bản đồ thẩm định" /> }));
+vi.mock("../gis/MapCanvas", () => ({
+  MapCanvas: ({ version, targetGeometry, evidenceFocus }: {
+    version?: { id: string } | null;
+    targetGeometry?: { type: string } | null;
+    evidenceFocus?: { type: string } | null;
+  }) => <div aria-label="Bản đồ thẩm định" data-version={version?.id} data-target={targetGeometry?.type}
+    data-focus={evidenceFocus?.type} />,
+}));
 
 const id = "01000000-0000-0000-0000-000000000006";
 const base = "/api/appraisal/cases";
@@ -268,4 +275,95 @@ it("sends explicit deletion without changing other declarations", async () => {
   mount();
   expect(await screen.findByDisplayValue("Đất ở")).toBeTruthy();
   expect(screen.getByLabelText("Người sử dụng đất")).toHaveProperty("value", "");
+});
+
+const planningVersion = "00000000-0000-4000-8000-000000000041";
+const inputId = "00000000-0000-4000-8000-000000000042";
+const targetGeometry = { type: "Polygon", coordinates: [[[106, 20], [106.01, 20], [106, 20.01], [106, 20]]] } as const;
+const storedCase: CaseDetail = {
+  ...fixture,
+  coordinates: {
+    id: inputId, version: 1, datasetVersionId: "cad-version", srid: 32648, axisOrder: "EAST_NORTH",
+    points: [[500000, 2310000], [500010, 2310000], [500000, 2310010]],
+    geometry: { type: targetGeometry.type, coordinates: targetGeometry.coordinates.map(ring => ring.map(point => [...point])) },
+  },
+};
+
+function planningServer(reply: (body: string, signal: AbortSignal | null | undefined) => Promise<Response> | Response) {
+  const request = vi.fn(async (url: string, options: RequestInit = {}) => {
+    if (url === "/api/auth/csrf") return Response.json({ token: "fixture-csrf" });
+    if (url.endsWith("/documents")) return Response.json([]);
+    if (url === "/api/maps") return Response.json([{
+      code: "GENERAL_PLANNING", label: "Quy hoạch chung", defaultVersionId: planningVersion,
+      publishedVersions: [{ id: planningVersion, versionNumber: 1, availability: "PUBLISHED_NO_DISPLAY",
+        sourceRasters: [], hasAnalysisGeometry: true }],
+    }]);
+    if (url === base + "/" + id + "/planning-analysis") {
+      expect(new Headers(options.headers).get("X-CSRF-TOKEN")).toBe("fixture-csrf");
+      return reply(String(options.body), options.signal);
+    }
+    if (url === base + "/" + id) return Response.json(storedCase);
+    return Response.json({ ...fixture, id: "01000000-0000-0000-0000-000000000007", title: "Hồ sơ thứ hai" });
+  });
+  vi.stubGlobal("fetch", request);
+  return request;
+}
+
+it("analyzes the saved input and opens exactly the source feature without replacing the target", async () => {
+  window.history.replaceState(null, "", "?case=" + id);
+  const feature = { datasetVersionId: planningVersion, featureId: "evidence-feature" };
+  planningServer(body => {
+    expect(JSON.parse(body)).toEqual({
+      revision: 1, inputId, versions: { GENERAL_PLANNING: planningVersion, ZONING_PLANNING: null, LAND_USE_PLANNING: null },
+    });
+    return Response.json({
+      caseId: id, revision: 1, inputId,
+      planningResults: {
+        GENERAL_PLANNING: { status: "ANALYZED", items: [{
+          id: "ODT", landUseCode: "ODT", intersectionAreaM2: 25, intersectionPercent: 25,
+          sourceVersion: { id: planningVersion, label: "Nguồn tổng hợp" }, evidence: [{ kind: "MAP", position: feature }],
+        }] },
+        ZONING_PLANNING: { status: "ANALYZED", items: [] },
+      },
+      warnings: [], mapPositions: [{ ...feature, geometry: targetGeometry, cadSource: null }],
+    });
+  });
+  mount();
+  const planning = within(await screen.findByRole("region", { name: "Kết quả quy hoạch" }));
+  expect(planning.getAllByText("Chưa phân tích")).toHaveLength(3);
+  const controls = within(screen.getByRole("region", { name: "Phân tích quy hoạch hồ sơ" }));
+  await controls.findByRole("option", { name: "Phiên bản 1" });
+  fireEvent.click(controls.getByRole("button", { name: "Phân tích quy hoạch" }));
+  expect(await planning.findByText("25 m²")).toBeTruthy();
+  expect(planning.getByText("Chưa có khu quy hoạch để hiển thị.")).toBeTruthy();
+  expect(planning.getAllByText("Chưa phân tích")).toHaveLength(1);
+  fireEvent.click(planning.getByRole("button", { name: "Xem vị trí trên bản đồ" }));
+  const map = screen.getByLabelText("Bản đồ thẩm định");
+  expect(map.getAttribute("data-version")).toBe(planningVersion);
+  expect(map.getAttribute("data-focus")).toBe("Polygon");
+  expect(map.getAttribute("data-target")).toBe("Polygon");
+});
+
+it("discards a late planning response after the specialist switches case", async () => {
+  window.history.replaceState(null, "", "?case=" + id);
+  let finish: ((response: Response) => void) | undefined;
+  let signal: AbortSignal | null | undefined;
+  planningServer((_body, requestSignal) => {
+    signal = requestSignal;
+    return new Promise(resolve => { finish = resolve; });
+  });
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Phân tích quy hoạch" }));
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  window.history.replaceState(null, "", "?case=01000000-0000-0000-0000-000000000007");
+  fireEvent.popState(window);
+  await screen.findByDisplayValue("Hồ sơ thứ hai");
+  expect(signal?.aborted).toBe(true);
+  await act(async () => finish?.(Response.json({
+    caseId: id, revision: 1, inputId, planningResults: {
+      GENERAL_PLANNING: { status: "ANALYZED", items: [] },
+    }, warnings: [], mapPositions: [],
+  })));
+  expect(screen.queryByText("Chưa có khu quy hoạch để hiển thị.")).toBeNull();
+  expect(screen.getAllByText("Chưa phân tích")).toHaveLength(3);
 });
