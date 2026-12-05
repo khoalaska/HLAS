@@ -16,7 +16,7 @@ import org.springframework.web.server.ResponseStatusException;
 import com.hlas.auth.UserRepository.Account;
 
 @Service
-class AuthService {
+public class AuthService {
     private static final Logger LOGGER = LoggerFactory.getLogger(AuthService.class);
     private static final int MIN_NEW_PASSWORD_LENGTH = 6;
     private static final int MAX_PASSWORD_LENGTH = 128;
@@ -56,6 +56,14 @@ class AuthService {
                 .filter(account -> "ACTIVE".equals(account.status()))
                 .filter(account -> account.updatedAt().equals(session.updatedAt()))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+    }
+
+    public UUID requireAppraisalSpecialist(Object principal) {
+        Account account = requireAccount(principal);
+        if (account.mustChangePassword() || !"APPRAISAL_SPECIALIST".equals(account.role())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+        return account.id();
     }
 
     Account changePassword(Account account, String currentPassword, String newPassword) {

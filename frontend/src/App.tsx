@@ -1,6 +1,6 @@
 import { HealthStatus } from "./features/health/HealthStatus";
 import { AppraisalWorkspace } from "./features/appraisal/AppraisalWorkspace";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AuthError, getSession, submitAuth, type Session } from "./features/auth/authApi";
 import { ChangePasswordForm } from "./features/auth/ChangePasswordForm";
 import { CreateAccountForm } from "./features/auth/CreateAccountForm";
@@ -39,6 +39,11 @@ function Workspace({ previewEnabled }: { previewEnabled: boolean }) {
   const [busy, setBusy] = useState(false);
   const revision = useRef(0);
   const submitting = useRef(false);
+  const expireSession = useCallback(() => {
+    revision.current++;
+    setSession(null);
+    setNotice("Phiên đã hết hạn. Vui lòng đăng nhập lại.");
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -130,7 +135,8 @@ function Workspace({ previewEnabled }: { previewEnabled: boolean }) {
   }
 
   if (session.role === "APPRAISAL_SPECIALIST" && !session.mustChangePassword) {
-    return <AppraisalWorkspace busy={busy} notice={notice} onLogout={() => void submit("logout", {})} />;
+    return <AppraisalWorkspace busy={busy} notice={notice}
+      onLogout={() => void submit("logout", {})} onSessionExpired={expireSession} />;
   }
 
   return (

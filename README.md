@@ -2,7 +2,7 @@
 
 Historical Land Appraisal System là hệ thống WebGIS hỗ trợ chuyên viên đối chiếu địa chính năm 1997, 2014 và ba lớp quy hoạch trong phạm vi một phường. Hệ thống hướng tới tra cứu có nguồn, phân tích không gian và hỗ trợ chuyên viên đọc, đối soát hồ sơ. Phạm vi nghiệp vụ được mô tả trong [SRS v1.1](docs/HLAS_SRS_v1.1_Rut_gon.md).
 
-Phiên bản nền tảng hiện có Health API và màn hình trạng thái Backend, PostgreSQL, PostGIS. Đây là luồng để kiểm tra môi trường trước khi phát triển nghiệp vụ. Các chức năng tài khoản, GIS và AI thuộc những giai đoạn sau.
+HLAS có màn hình trạng thái hệ thống, quản lý tài khoản và không gian thẩm định CORE-01. Chuyên viên tra cứu bản đồ đã công bố, kiểm tra polygon từ tọa độ, gắn tài liệu và lưu hồ sơ để tiếp tục xử lý.
 
 ## Kiến trúc và thư mục
 
@@ -116,7 +116,7 @@ psql -X -W -h localhost -p 5432 -U hlas_user -d hlas_db
 SELECT current_database(), current_user, public.postgis_lib_version();
 ```
 
-Kết quả phải có tên database đã chọn, tài khoản `hlas_user` và phiên bản PostGIS. Với cấu hình Flyway mặc định, bảng `hlas.flyway_schema_history` có thể được tạo khi Backend khởi động. Nền tảng hiện chưa có script migration nghiệp vụ.
+Kết quả phải có tên database đã chọn, tài khoản `hlas_user` và phiên bản PostGIS. Flyway lưu lịch sử trong `hlas.flyway_schema_history` và áp dụng các migration chưa chạy, gồm V7 cho hồ sơ, đầu vào, tài liệu và nhật ký.
 
 ## Cấu hình và chạy Backend
 
@@ -124,9 +124,13 @@ Spring Boot thay các placeholder trong [application.properties](backend/src/mai
 
 | Biến | Giá trị |
 | --- | --- |
-| `HLAS_DB_URL` | `jdbc:postgresql://localhost:5432/hlas_db`. Dùng `hlas_test` ở cuối URL cho kiểm thử tích hợp. |
+| `HLAS_DB_URL` | `jdbc:postgresql://localhost:5432/hlas_db`. Dùng database kiểm thử riêng khi chạy kiểm thử tích hợp. |
 | `HLAS_DB_USERNAME` | `hlas_user` |
 | `HLAS_DB_PASSWORD` | Mật khẩu cục bộ của tài khoản ứng dụng. |
+
+Nếu dùng chức năng tài liệu, tạo một thư mục riêng bên ngoài repository và cấp quyền đọc, ghi cho tài khoản chạy Backend. Đặt đường dẫn tuyệt đối vào biến môi trường `HLAS_DOCUMENT_STORAGE_ROOT` trong cùng Run Configuration hoặc terminal. Giới hạn tải PDF, PNG và JPEG là 20 MiB mỗi tệp. Khi sao lưu, giữ cùng mốc dữ liệu PostgreSQL và kho tệp.
+
+Có thể tạo quản trị viên đầu tiên bằng `HLAS_INITIAL_ADMIN_USERNAME` và `HLAS_INITIAL_ADMIN_PASSWORD` khi bảng tài khoản còn trống. Giữ mật khẩu trong môi trường chạy cục bộ, sau đó bỏ hai biến bootstrap. Quản trị viên dùng màn hình tài khoản để cấp tài khoản chuyên viên.
 
 ### Chạy bằng IntelliJ IDEA
 
@@ -153,7 +157,7 @@ try {
 }
 ```
 
-Kiểm tra log Flyway về schema `hlas` và log Backend lắng nghe cổng `8080`. Ví dụ trên chạy với `hlas_db`. Hãy dùng URL `hlas_test` khi thực hiện một lượt kiểm thử tích hợp.
+Kiểm tra log Flyway về schema `hlas` và log Backend lắng nghe cổng `8080`. Ví dụ trên chạy với `hlas_db`. Hãy dùng URL của database kiểm thử riêng khi thực hiện một lượt kiểm thử tích hợp.
 
 ## Chạy Frontend và kiểm tra kết nối
 
@@ -174,6 +178,18 @@ curl.exe -i http://127.0.0.1:5173/api/health
 
 HTTP `200` với `backend`, `database`, `postgis` đều `UP` nghĩa là hệ thống sẵn sàng. Nút **Kiểm tra lại kết nối** gọi lại API. Dừng hai tiến trình phát triển bằng `Ctrl+C` trong terminal đã dùng để chạy chúng hoặc nút Stop của IntelliJ.
 
+### Dùng không gian thẩm định
+
+Đăng nhập bằng tài khoản chuyên viên đã đổi mật khẩu rồi tạo hoặc mở hồ sơ của mình. Có thể lưu nháp khi chưa có tọa độ hoặc tài liệu. Hồ sơ giữ ID phiên bản bản đồ và thửa đã chọn khi mở lại. Muốn đổi sang bản khác, chuyên viên chọn và lưu lại. SRS gắn việc hoàn tất hồ sơ với quy trình lập phiếu.
+
+Chọn hệ tọa độ đã xác minh theo nguồn trích đo trước khi nhập điểm. Nếu giấy ghi **X Bắc, Y Đông**, chọn đúng thứ tự này. Với dữ liệu GIS phẳng có thứ tự **Easting, Northing**, chọn **Đông, Bắc**. Với hệ địa lý, dùng **kinh độ, vĩ độ**. Hệ thống giữ các cặp điểm theo thứ tự gốc và trả geometry xem bản đồ theo kinh độ, vĩ độ.
+
+### Dữ liệu hiển thị bản đồ
+
+Danh mục dùng các mã `CADASTRAL_1997`, `CADASTRAL_2014`, `GENERAL_PLANNING`, `ZONING_PLANNING` và `LAND_USE_PLANNING` trong `hlas.datasets`. Với ảnh hiển thị đã được định vị và duyệt bên ngoài, đăng ký đúng phiên bản qua `dataset_sources` với vai trò `PROCESSED`. Tệp cần có `file_kind = DERIVED`, phạm vi `BASE`, trạng thái `REVIEWED` và MIME PNG hoặc JPEG.
+
+Trong `processing_metadata.display_raster`, khai báo `approved: true`, `projection: "EPSG:3857"` và `extent: [minX, minY, maxX, maxY]` theo đơn vị phép chiếu hiển thị. Backend cấp quyền khi mở tệp trong kho. Bản quét chưa định vị mở riêng từ danh mục tờ. Hình học tra cứu có công tắc riêng và polygon thửa đang xét được giữ khi chuyển nguồn.
+
 ## Build và kiểm thử
 
 | Thành phần | Thư mục | Lệnh PowerShell |
@@ -181,9 +197,11 @@ HTTP `200` với `backend`, `database`, `postgis` đều `UP` nghĩa là hệ th
 | Backend | `backend` | `.\mvnw.cmd -B verify` |
 | Frontend | `frontend` | `npm.cmd ci`, `npm.cmd run typecheck`, `npm.cmd run lint`, `npm.cmd run test`, `npm.cmd run build` |
 
-Ở phiên bản nền tảng, Backend có 5 ca MockMvc và Frontend có 23 ca Vitest. Các bộ test này dùng giả lập. Khi kiểm thử PostgreSQL, Flyway và PostGIS thật, dùng `hlas_test` với cấu hình Flyway mặc định. Đối chiếu schema `hlas`, PostGIS ở `public` và HTTP `200` từ cả hai cổng. Sau khi Backend chạy trên `hlas_test`, có thể dùng `SELECT to_regclass('hlas.flyway_schema_history');` để xác nhận vị trí bảng lịch sử.
+Dùng `hlas_core01_test` hoặc `hlas_core01_upgrade_test` để kiểm thử CORE-01 với PostgreSQL/PostGIS thật. Duy trì cấu hình Flyway mặc định, kiểm tra `SELECT current_database();` và đối chiếu `hlas.flyway_schema_history` trước khi tạo fixture tổng hợp. Các test API giả lập và Vitest chạy với lệnh build thường.
 
-GitHub Actions chạy hai job độc lập cho Backend và Frontend khi push lên `main` hoặc `feature/**`, hay khi mở hoặc cập nhật pull request vào `main` hoặc `feature/project-initialization`. CI chạy các bước build/test trên runner GitHub và không cần mật khẩu database.
+Lượt kiểm thử PostGIS chạy khi khai báo `HLAS_CORE01_TEST_JDBC_URL` (kết nối loopback tới một trong hai database trên), `HLAS_CORE01_TEST_USERNAME` và `HLAS_CORE01_TEST_PASSWORD` trong terminal. Trong thư mục Backend, chạy `.\mvnw.cmd -B "-Dtest=CorePostgisIntegrationTest" test` sau khi áp dụng V7. Test kiểm tra tên database và phiên bản Flyway trước khi ghi, rồi rollback fixture.
+
+GitHub Actions chạy hai job độc lập cho Backend và Frontend khi push lên `main`, `develop` hoặc `feature/**`, hay khi mở hoặc cập nhật pull request vào `main`, `develop` hoặc `feature/project-initialization`. CI chạy các bước build/test trên runner GitHub và không cần mật khẩu database.
 
 ## Quy trình đóng góp
 

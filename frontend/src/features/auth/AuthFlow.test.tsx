@@ -17,6 +17,7 @@ function server(initial: Session | null, afterLogin = user, postStatus = 204) {
     }
     if (url === "/api/auth/csrf") return Response.json({ token: "unit-test" });
     if (url === "/api/health") return Response.json({ backend: "UP", database: "UP", postgis: "UP" });
+    if (url.startsWith("/api/appraisal/cases?")) return Response.json({ items: [], nextCursor: null });
     expect(options.method).toBe("POST");
     expect(new Headers(options.headers).get("X-CSRF-TOKEN")).toBe("unit-test");
     if (postStatus === 204) {
@@ -42,60 +43,11 @@ it.each([admin, user])("opens the confirmed $role session", async session => {
   await login();
   if (session.role === "APPRAISAL_SPECIALIST") {
     await screen.findByRole("heading", { name: "Hồ sơ thẩm định" });
-    fireEvent.click(screen.getByText("Chuyên viên 01", { selector: "summary" }));
   }
   await screen.findByRole("button", { name: "Đăng xuất" });
   expect(Boolean(screen.queryByText("Cấp tài khoản"))).toBe(session.role === "ADMIN");
   fireEvent.click(screen.getByRole("button", { name: "Đăng xuất" }));
   await screen.findByLabelText("Tên đăng nhập");
-});
-
-it("filters by entry date, opens details, and creates a sample case", async () => {
-  const api = server(user);
-  render(<App />);
-  const fromDate = await screen.findByLabelText("Từ ngày");
-  const toDate = screen.getByLabelText("Đến ngày");
-  expect(screen.getAllByRole("columnheader").map(header => header.textContent))
-    .toEqual(["Mã hồ sơ", "Nội dung thẩm định", "Ngày nhập hồ sơ", "Cập nhật", "Thao tác"]);
-  fireEvent.change(fromDate, { target: { value: "2026-12-05" } });
-  fireEvent.change(toDate, { target: { value: "2026-12-05" } });
-  const caseButton = screen.getByRole("button", { name: "Đối chiếu thửa 125, tờ 08" });
-  expect(screen.queryByText("Rà soát hồ sơ địa chính")).toBeNull();
-  fireEvent.click(caseButton);
-  expect(screen.getByRole("region", { name: "Chi tiết hồ sơ mẫu" })).toBeTruthy();
-  fireEvent.change(toDate, { target: { value: "2026-12-04" } });
-  expect(screen.getByText("Ngày kết thúc phải bằng hoặc sau ngày bắt đầu.")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Xóa ngày lọc" }));
-  expect(screen.getByText("Rà soát hồ sơ địa chính")).toBeTruthy();
-  fireEvent.change(toDate, { target: { value: "2026-11-30" } });
-  expect(screen.getByText("Không có hồ sơ trong khoảng ngày đã chọn.")).toBeTruthy();
-
-  fireEvent.click(screen.getByRole("button", { name: "Tạo hồ sơ" }));
-  fireEvent.change(screen.getByLabelText("Nội dung thẩm định"), { target: { value: "Hồ sơ thử" } });
-  fireEvent.change(screen.getByLabelText("Số thửa"), { target: { value: "200" } });
-  fireEvent.click(screen.getByRole("button", { name: "Lưu hồ sơ mẫu" }));
-  expect(screen.getByRole("button", { name: "Hồ sơ thử" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Xóa ngày lọc" })).toBeNull();
-  expect(api.mock.calls.every(([path]) => path === "/api/auth/session")).toBe(true);
-});
-
-it("updates a sample case and deletes it only after confirmation", async () => {
-  const api = server(user);
-  render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Sửa HS-2026-008" }));
-  const title = screen.getByLabelText("Nội dung thẩm định");
-  expect(title).toHaveProperty("value", "Đối chiếu thửa 125, tờ 08");
-  fireEvent.change(title, { target: { value: "Hồ sơ đã cập nhật" } });
-  fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
-  expect(screen.getByRole("button", { name: "Hồ sơ đã cập nhật" })).toBeTruthy();
-
-  fireEvent.click(screen.getByRole("button", { name: "Xóa HS-2026-008" }));
-  fireEvent.click(screen.getByRole("button", { name: "Giữ hồ sơ" }));
-  expect(screen.getByRole("button", { name: "Hồ sơ đã cập nhật" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Xóa HS-2026-008" }));
-  fireEvent.click(screen.getByRole("button", { name: "Xác nhận xóa" }));
-  expect(screen.queryByRole("button", { name: "Hồ sơ đã cập nhật" })).toBeNull();
-  expect(api.mock.calls.every(([path]) => path === "/api/auth/session")).toBe(true);
 });
 
 it("shows a common login error for rejected credentials", async () => {

@@ -1,0 +1,204 @@
+package com.hlas.appraisal;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
+
+import com.hlas.appraisal.AppraisalCaseDtos.CaseStatus;
+import com.hlas.appraisal.AppraisalCaseDtos.CaseSummary;
+import com.hlas.appraisal.AppraisalCaseDtos.CoordinateInput;
+import com.hlas.appraisal.AppraisalCaseDtos.SaveCase;
+import com.hlas.appraisal.AppraisalCaseDtos.SavedCoordinates;
+import com.hlas.gis.MapDtos.AxisOrder;
+
+@Repository
+class AppraisalCaseRepository {
+    private static final String SUMMARY_COLUMNS = """
+            c.id, c.code, c.title, c.notes, c.sheet_number, c.parcel_number, c.status, c.revision,
+            c.active_map_version_id, c.selected_parcel_version_id, c.created_at, c.updated_at
+            """;
+
+    private final JdbcClient jdbc;
+    private final JsonMapper json;
+
+    AppraisalCaseRepository(JdbcClient jdbc, JsonMapper json) {
+        this.jdbc = jdbc;
+        this.json = json;
+    }
+
+    List<CaseSummary> list(UUID owner, String query, CaseStatus status, PagePosition cursor, int limit) {
+        String sql = "SELECT " + SUMMARY_COLUMNS + """
+                FROM hlas.appraisal_cases c
+                WHERE c.owner_id = :owner
+                  AND (CAST(:status AS varchar) IS NULL OR c.status = :status)
+                  AND (strpos(lower(c.code), :search) > 0
+                    OR strpos(lower(c.title), :search) > 0
+                    OR strpos(lower(coalesce(c.parcel_number, '')), :search) > 0)
+                """;
+        if (cursor != null) {
+            sql += " AND (c.created_at, c.id) < (:before, :cursorId)";
+        }
+
+        var statement = jdbc.sql(sql + " ORDER BY c.created_at DESC, c.id DESC LIMIT :limit")
+                .param("owner", owner).param("status", status == null ? null : status.name())
+                .param("search", query).param("limit", limit);
+        if (cursor != null) {
+            statement.param("before", cursor.createdAt()).param("cursorId", cursor.id());
+        }
+        return statement.query((rs, row) -> summary(rs)).list();
+    }
+
+    Optional<PagePosition> position(UUID owner, UUID cursor) {
+        return jdbc.sql("""
+                SELECT created_at FROM hlas.appraisal_cases WHERE id = :id AND owner_id = :owner
+                """).param("id", cursor).param("owner", owner)
+                .query((rs, row) -> new PagePosition(cursor, rs.getObject("created_at", OffsetDateTime.class)))
+                .optional();
+    }
+
+    Optional<StoredCase> find(UUID owner, UUID id, boolean lock) {
+        String sql = "SELECT " + SUMMARY_COLUMNS + """
+                , c.current_input_id, map.status AS map_status, parcel.dataset_version_id AS parcel_map_version_id,
+                  parcel.parcel_number AS selected_number, sheet.sheet_number AS selected_sheet
+                FROM hlas.appraisal_cases c
+                LEFT JOIN hlas.dataset_versions map ON map.id = c.active_map_version_id
+                LEFT JOIN hlas.parcel_versions parcel ON parcel.id = c.selected_parcel_version_id
+                LEFT JOIN hlas.map_sheets sheet ON sheet.id = parcel.map_sheet_id AND sheet.dataset_version_id = parcel.dataset_version_id
+                WHERE c.id = :id AND c.owner_id = :owner
+                """;
+        if (lock) {
+            sql += " FOR UPDATE OF c";
+        }
+        return jdbc.sql(sql).param("id", id).param("owner", owner)
+                .query((rs, row) -> new StoredCase(summary(rs), uuid(rs, "current_input_id"),
+                        uuid(rs, "parcel_map_version_id"), rs.getString("selected_sheet"),
+                        rs.getString("selected_number"), rs.getString("map_status"))).optional();
+    }
+
+    UUID insert(UUID owner, SaveCase input) {
+        return params(jdbc.sql("""
+                INSERT INTO hlas.appraisal_cases
+                    (owner_id, title, notes, sheet_number, parcel_number, status, active_map_version_id,
+                     selected_parcel_version_id)
+                VALUES (:owner, :title, :notes, :sheet, :parcel, :status, :map, :selected)
+                RETURNING id
+                """), input).param("owner", owner).query(UUID.class).single();
+    }
+
+    boolean update(UUID owner, UUID id, SaveCase input, UUID inputId) {
+        return params(jdbc.sql("""
+                UPDATE hlas.appraisal_cases
+                   SET title = :title, notes = :notes, sheet_number = :sheet, parcel_number = :parcel,
+                       status = :status, revision = revision + 1, active_map_version_id = :map,
+                       selected_parcel_version_id = :selected, current_input_id = :input, updated_at = now()
+                 WHERE id = :id AND owner_id = :owner AND revision = :revision
+                """), input).param("input", inputId).param("id", id).param("owner", owner)
+                .param("revision", input.revision()).update() == 1;
+    }
+
+    void attachFirstInput(UUID owner, UUID id, UUID inputId) {
+        jdbc.sql("""
+                UPDATE hlas.appraisal_cases SET current_input_id = :input WHERE id = :id AND owner_id = :owner
+                """).param("input", inputId).param("id", id).param("owner", owner).update();
+    }
+
+    boolean lockPublishedMap(UUID mapId) {
+        return jdbc.sql("""
+                SELECT id FROM hlas.dataset_versions WHERE id = :id AND status = 'PUBLISHED' FOR SHARE
+                """).param("id", mapId).query(UUID.class).optional().isPresent();
+    }
+
+    Optional<UUID> lockPublishedParcelVersion(UUID parcelId) {
+        return jdbc.sql("""
+                SELECT v.id FROM hlas.parcel_versions p JOIN hlas.dataset_versions v ON v.id = p.dataset_version_id
+                WHERE p.id = :id AND v.status = 'PUBLISHED'
+                FOR SHARE OF v
+                """).param("id", parcelId).query(UUID.class).optional();
+    }
+
+    Optional<DocumentSource> source(UUID caseId, UUID regionId) {
+        return jdbc.sql("""
+                SELECT d.id, d.source_file_id
+                FROM hlas.case_documents d
+                JOIN hlas.source_regions r ON r.source_file_id = d.source_file_id
+                JOIN hlas.source_files f ON f.id = d.source_file_id
+                WHERE d.case_id = :caseId AND r.id = :regionId AND f.document_status <> 'REVOKED'
+                FOR SHARE OF f
+                """).param("caseId", caseId).param("regionId", regionId)
+                .query((rs, row) -> new DocumentSource(uuid(rs, "id"), uuid(rs, "source_file_id"))).optional();
+    }
+
+    UUID appendInput(UUID id, UUID owner, CoordinateInput input, String ewkt, String displayGeoJson,
+                     DocumentSource source) {
+        return jdbc.sql("""
+                INSERT INTO hlas.case_inputs
+                    (case_id, version, dataset_version_id, srid, axis_order, original_points,
+                     source_geometry, display_geometry, source_document_id, source_file_id, source_region_id, created_by)
+                VALUES (:caseId, (SELECT coalesce(max(version), 0) + 1 FROM hlas.case_inputs WHERE case_id = :caseId),
+                        :datasetVersionId, :srid, :axisOrder, CAST(:points AS jsonb),
+                        public.ST_GeomFromEWKT(:source), public.ST_SetSRID(public.ST_GeomFromGeoJSON(:display), 4326),
+                        :document, :file, :region, :owner)
+                RETURNING id
+                """).param("caseId", id).param("datasetVersionId", input.datasetVersionId()).param("srid", input.srid())
+                .param("axisOrder", input.axisOrder().name()).param("points", json.writeValueAsString(input.points()))
+                .param("source", ewkt).param("display", displayGeoJson)
+                .param("document", source == null ? null : source.documentId())
+                .param("file", source == null ? null : source.fileId()).param("region", input.sourceRegionId())
+                .param("owner", owner).query(UUID.class).single();
+    }
+
+    SavedCoordinates readInput(UUID caseId, UUID inputId) {
+        return jdbc.sql("""
+                SELECT id, version, dataset_version_id, srid, axis_order, original_points::text,
+                       source_region_id, public.ST_AsGeoJSON(display_geometry, 17, 0) AS display
+                FROM hlas.case_inputs WHERE id = :input AND case_id = :caseId
+                """).param("input", inputId).param("caseId", caseId)
+                .query((rs, row) -> new SavedCoordinates(uuid(rs, "id"), rs.getInt("version"),
+                        uuid(rs, "dataset_version_id"), rs.getInt("srid"), AxisOrder.valueOf(rs.getString("axis_order")),
+                        json.readValue(rs.getString("original_points"), new TypeReference<List<List<Double>>>() {}),
+                        uuid(rs, "source_region_id"), json.readTree(rs.getString("display")))).single();
+    }
+
+    void event(UUID id, UUID actor, String event, long revision) {
+        jdbc.sql("""
+                INSERT INTO hlas.appraisal_case_events (case_id, actor_id, event_type, case_revision)
+                VALUES (:id, :actor, :event, :revision)
+                """).param("id", id).param("actor", actor).param("event", event)
+                .param("revision", revision).update();
+    }
+
+    private JdbcClient.StatementSpec params(JdbcClient.StatementSpec statement, SaveCase input) {
+        return statement.param("title", input.title()).param("notes", input.notes()).param("sheet", input.sheetNumber())
+                .param("parcel", input.parcelNumber()).param("status", input.status().name())
+                .param("map", input.activeMapVersionId()).param("selected", input.selectedParcelVersionId());
+    }
+
+    private CaseSummary summary(ResultSet rs) throws SQLException {
+        return new CaseSummary(uuid(rs, "id"), rs.getString("code"), rs.getString("title"), rs.getString("notes"),
+                rs.getString("sheet_number"), rs.getString("parcel_number"), CaseStatus.valueOf(rs.getString("status")),
+                rs.getLong("revision"), uuid(rs, "active_map_version_id"), uuid(rs, "selected_parcel_version_id"),
+                instant(rs, "created_at"), instant(rs, "updated_at"));
+    }
+
+    private UUID uuid(ResultSet rs, String name) throws SQLException {
+        return rs.getObject(name, UUID.class);
+    }
+
+    private Instant instant(ResultSet rs, String name) throws SQLException {
+        return rs.getObject(name, OffsetDateTime.class).toInstant();
+    }
+
+    record PagePosition(UUID id, OffsetDateTime createdAt) {}
+    record StoredCase(CaseSummary summary, UUID inputId, UUID parcelMapVersionId,
+                      String selectedSheet, String selectedNumber, String mapStatus) {}
+    record DocumentSource(UUID documentId, UUID fileId) {}
+}

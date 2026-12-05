@@ -58,8 +58,8 @@ const endpoints: Record<Action, string> = {
   createAccount: "/api/admin/accounts",
 };
 
-export async function submitAuth(action: Action, fields: Record<string, string>) {
-  const csrfResponse = await request("/api/auth/csrf");
+export async function getCsrfToken(signal?: AbortSignal) {
+  const csrfResponse = await request("/api/auth/csrf", signal ? { signal } : {});
   if (!csrfResponse.ok) {
     throw new AuthError(csrfResponse.status, "Không thể xác nhận yêu cầu. Vui lòng thử lại.");
   }
@@ -68,9 +68,14 @@ export async function submitAuth(action: Action, fields: Record<string, string>)
       || typeof csrf.token !== "string" || !csrf.token.trim()) {
     throw new Error("Không thể xác nhận yêu cầu. Vui lòng thử lại.");
   }
+  return csrf.token;
+}
+
+export async function submitAuth(action: Action, fields: Record<string, string>) {
+  const csrfToken = await getCsrfToken();
   const response = await request(endpoints[action], {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-CSRF-TOKEN": csrf.token },
+    headers: { "Content-Type": "application/json", "X-CSRF-TOKEN": csrfToken },
     body: JSON.stringify(fields),
   });
   if (response.status === (action === "createAccount" ? 201 : 204)) return;

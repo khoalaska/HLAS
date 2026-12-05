@@ -1,295 +1,414 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import type { Geometry } from "geojson";
+import { CoreApiError, isExpiredSession, requestError } from "../../coreApi";
+import { CaseDocumentsPanel } from "../document/CaseDocumentsPanel";
+import type { EvidenceSelection } from "../document/EvidenceViewer";
+import { MapCanvas } from "../gis/MapCanvas";
+import {
+  findParcel, listMaps, readScans, type CoordinateInput, type MapFeature, type MapGroup, type MapScan, type Parcel,
+} from "../gis/mapApi";
+import { ParcelPanel, type ParcelSelection } from "../gis/ParcelPanel";
+import { AppraisalCaseList } from "./AppraisalCaseList";
+import { readCase, saveCase, type CaseDetail, type CaseForm } from "./appraisalApi";
 import "./appraisal.css";
 
-type CaseStatus = "Mới tạo" | "Đang xử lý" | "Đã rà soát" | "Hoàn tất" | "Mở lại" | "Đã hủy";
+const newCaseForm: CaseForm = {
+  title: "", notes: null, sheetNumber: null, parcelNumber: null, status: "DRAFT",
+  activeMapVersionId: null, selectedParcelVersionId: null, coordinates: null,
+};
 
-interface AppraisalCase {
-  code: string;
-  title: string;
-  parcel: string;
-  assignee: string;
-  enteredAt: string;
-  updatedAt: string;
-  status: CaseStatus;
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function caseFromUrl() {
+  const id = new URLSearchParams(window.location.search).get("case");
+  return id && uuid.test(id) ? id : null;
 }
 
-type CasePanel = { mode: "create" } | { mode: "edit" | "details" | "delete"; item: AppraisalCase };
-
-const specialist = "Chuyên viên 01";
-const initialCases: AppraisalCase[] = [
-  { code: "HS-2026-008", title: "Đối chiếu thửa 125, tờ 08", parcel: "125", assignee: specialist, enteredAt: "2026-12-05", updatedAt: "2026-12-05", status: "Đang xử lý" },
-  { code: "HS-2026-006", title: "Xác minh thông tin địa chính 1997", parcel: "84", assignee: specialist, enteredAt: "2026-12-04", updatedAt: "2026-12-05", status: "Đã rà soát" },
-  { code: "HS-2026-004", title: "Kiểm tra dữ liệu lịch sử", parcel: "62", assignee: specialist, enteredAt: "2026-12-03", updatedAt: "2026-12-05", status: "Đang xử lý" },
-  { code: "HS-2026-002", title: "Rà soát hồ sơ địa chính", parcel: "21", assignee: specialist, enteredAt: "2026-12-02", updatedAt: "2026-12-05", status: "Mới tạo" },
-  { code: "HS-2026-001", title: "Tra cứu thông tin thửa đất", parcel: "107", assignee: specialist, enteredAt: "2026-12-01", updatedAt: "2026-12-05", status: "Đang xử lý" },
-];
-const firstAvailableNumber = Math.max(...initialCases.map(item => Number(item.code.split("-").at(-1)))) + 1;
-
-function formatDate(date: string) {
-  const [year, month, day] = date.split("-");
-  return `${day}/${month}/${year}`;
-}
-
-export function AppraisalWorkspace({ busy, notice, onLogout }: Readonly<{
+interface WorkspaceProps {
   busy: boolean;
   notice: string;
   onLogout: () => void;
-}>) {
-  const [cases, setCases] = useState(initialCases);
-  const [caseCode, setCaseCode] = useState("");
-  const [fromDate, setFromDate] = useState("");
-  const [toDate, setToDate] = useState("");
-  const [panel, setPanel] = useState<CasePanel | null>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-  const nextCaseNumber = useRef(firstAvailableNumber);
-  const [feedback, setFeedback] = useState("");
-  const editedCase = panel?.mode === "edit" ? panel.item : null;
-  const selected = panel?.mode === "details" ? panel.item : null;
-  const pendingDeletion = panel?.mode === "delete" ? panel.item : null;
-  const invalidRange = Boolean(fromDate && toDate && fromDate > toDate);
-  const codeQuery = caseCode.trim().toUpperCase();
-  const visibleCases = cases.filter(item =>
-    !invalidRange &&
-    item.code.includes(codeQuery) &&
-    (!fromDate || item.enteredAt >= fromDate) &&
-    (!toDate || item.enteredAt <= toDate),
-  );
+  onSessionExpired: () => void;
+}
+
+export function AppraisalWorkspace({ busy, notice, onLogout, onSessionExpired }: WorkspaceProps) {
+  const [location, setLocation] = useState<string | null>(caseFromUrl);
 
   useEffect(() => {
-    if (panel) {
-      panelRef.current?.focus();
-    }
-  }, [panel]);
+    const sync = () => setLocation(caseFromUrl());
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, []);
 
-  function openPanel(nextPanel: CasePanel) {
-    setPanel(nextPanel);
-    setFeedback("");
-  }
-
-  function clearDateRange() {
-    setFromDate("");
-    setToDate("");
-  }
-
-  function saveCase(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    const title = fields.get("title");
-    const parcel = fields.get("parcel");
-    if (typeof title !== "string" || !title.trim() || typeof parcel !== "string") {
-      setFeedback("Vui lòng nhập nội dung thẩm định.");
-      return;
-    }
-
-    const now = new Date();
-    const month = String(now.getMonth() + 1).padStart(2, "0");
-    const day = String(now.getDate()).padStart(2, "0");
-    const entryDate = `${now.getFullYear()}-${month}-${day}`;
-    if (editedCase) {
-      setCases(previous => previous.map(item => item.code === editedCase.code
-        ? { ...item, title: title.trim(), parcel: parcel.trim(), updatedAt: entryDate }
-        : item));
-      setPanel(null);
-      setFeedback(`Đã cập nhật hồ sơ ${editedCase.code}.`);
-      return;
-    }
-
-    const code = `HS-${now.getFullYear()}-${String(nextCaseNumber.current).padStart(3, "0")}`;
-    nextCaseNumber.current++;
-    const newCase: AppraisalCase = {
-      code,
-      title: title.trim(),
-      parcel: parcel.trim(),
-      assignee: specialist,
-      enteredAt: entryDate,
-      updatedAt: entryDate,
-      status: "Mới tạo",
-    };
-    setCases(previous => [newCase, ...previous]);
-    clearDateRange();
-    setCaseCode("");
-    setPanel(null);
-    setFeedback("Đã tạo hồ sơ mẫu.");
-  }
-
-  function deleteCase(item: AppraisalCase) {
-    setCases(previous => previous.filter(existing => existing.code !== item.code));
-    setPanel(null);
-    setFeedback(`Đã xóa hồ sơ mẫu ${item.code}.`);
+  function goTo(id: string | null, replace = false) {
+    const link = new URL(window.location.href);
+    link.searchParams.delete("case");
+    if (id && id !== "new") link.searchParams.set("case", id);
+    if (replace) window.history.replaceState(null, "", link);
+    else window.history.pushState(null, "", link);
+    setLocation(id);
   }
 
   return (
-    <div className="appraisal-workspace">
-      <header className="appraisal-topbar">
-        <div className="appraisal-brand"><strong>HLAS</strong><span>Địa chính &amp; quy hoạch</span></div>
-        <nav className="appraisal-nav" aria-label="Khu vực làm việc">
-          <span className="appraisal-nav-unavailable">
-            <svg className="appraisal-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Zm6-3v15m6-12v15" />
-            </svg>
-            Bản đồ <small>Chưa có</small>
-          </span>
-          <span className="appraisal-nav-current" aria-current="page">
-            <svg className="appraisal-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
-            </svg>
-            Hồ sơ
-          </span>
-        </nav>
-        <details className="appraisal-account">
-          <summary aria-label="Tài khoản chuyên viên" title="Tài khoản chuyên viên">
-            {specialist}
-            <span className="appraisal-account-trigger" aria-hidden="true">
-              <span className="appraisal-avatar">
-                <svg className="appraisal-icon" viewBox="0 0 24 24">
-                  <circle cx="12" cy="8" r="3.5" />
-                  <path d="M5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1" />
-                </svg>
-              </span>
-              <svg className="appraisal-icon appraisal-account-chevron" viewBox="0 0 24 24">
-                <path d="m7 10 5 5 5-5" />
-              </svg>
-            </span>
-          </summary>
-          <div className="appraisal-account-menu">
-            <button type="button" disabled={busy} onClick={onLogout}>
-              <svg className="appraisal-icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m4-12 4 4-4 4m-5-4h9" />
-              </svg>
-              {busy ? "Đang đăng xuất…" : "Đăng xuất"}
-            </button>
-          </div>
-        </details>
+    <main className="core-workspace">
+      <header className="core-header">
+        <button type="button" className="core-brand" onClick={() => goTo(null)}>
+          <span className="core-brand-mark" aria-hidden="true">H</span>
+          <span>HLAS <small>Thẩm định địa chính</small></span>
+        </button>
+        <div className="core-account">
+          <span>Chuyên viên thẩm định</span>
+          <button type="button" disabled={busy} onClick={onLogout}>Đăng xuất</button>
+        </div>
       </header>
+      {notice && <p role="status" className="core-notice">{notice}</p>}
+      {location
+        ? <CaseRoute key={location} id={location === "new" ? null : location}
+            onCreated={id => goTo(id, true)} onBack={() => goTo(null)} onSessionExpired={onSessionExpired} />
+        : <AppraisalCaseList onOpen={goTo} onCreate={() => goTo("new")} onSessionExpired={onSessionExpired} />}
+    </main>
+  );
+}
 
-      <main className="appraisal-main">
-        <div className="appraisal-page-heading">
-          <div>
-            <h1>Hồ sơ thẩm định</h1>
-            <p>Tra cứu và tiếp tục xử lý các hồ sơ.</p>
+function CaseRoute({ id, onCreated, onBack, onSessionExpired }: {
+  id: string | null;
+  onCreated: (id: string) => void;
+  onBack: () => void;
+  onSessionExpired: () => void;
+}) {
+  const [loaded, setLoaded] = useState<CaseDetail | null>(null);
+  const [error, setError] = useState("");
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    if (!id) return;
+    const abort = new AbortController();
+    void readCase(id, abort.signal).then(item => {
+      if (!abort.signal.aborted) setLoaded(item);
+    }).catch((failure: unknown) => {
+      if (abort.signal.aborted) return;
+      if (isExpiredSession(failure)) onSessionExpired();
+      else setError(requestError(failure));
+    });
+    return () => abort.abort();
+  }, [id, onSessionExpired, reload]);
+
+  function reloadCase() {
+    setError("");
+    setLoaded(null);
+    setReload(value => value + 1);
+  }
+
+  if (id && !loaded) {
+    return (
+      <section className="core-list">
+        <button type="button" onClick={onBack}>Danh sách hồ sơ</button>
+        <p role="status">{error || "Đang mở hồ sơ…"}</p>
+        {error && <button type="button" onClick={reloadCase}>Thử lại</button>}
+      </section>
+    );
+  }
+
+  return <CaseEditor initial={loaded} onCreated={onCreated} onBack={onBack}
+    onReload={reloadCase} onSessionExpired={onSessionExpired} />;
+}
+
+interface MapSelection {
+  groupCode: string;
+  versionId: string | null;
+}
+
+const availability = {
+  READY: "Có ảnh bản đồ đã định vị",
+  SCAN_ONLY: "Có bản quét để mở riêng",
+  PUBLISHED_NO_DISPLAY: "Chưa có bản đồ nguồn sẵn sàng hiển thị",
+};
+
+function CaseEditor({ initial, onCreated, onBack, onReload, onSessionExpired }: {
+  initial: CaseDetail | null;
+  onCreated: (id: string) => void;
+  onBack: () => void;
+  onReload: () => void;
+  onSessionExpired: () => void;
+}) {
+  const [saved, setSaved] = useState(initial);
+  const [form, setForm] = useState<CaseForm>(() => initial ? toForm(initial) : { ...newCaseForm });
+  const [groups, setGroups] = useState<MapGroup[]>([]);
+  const [mapError, setMapError] = useState("");
+  const [mapReload, setMapReload] = useState(0);
+  const [selection, setSelection] = useState<MapSelection | null>(null);
+  const [showAnalysis, setShowAnalysis] = useState(false);
+  const [opacity, setOpacity] = useState(1);
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(true);
+  const [evidence, setEvidence] = useState<EvidenceSelection | null>(null);
+  const [coordinateSource, setCoordinateSource] = useState(
+    initial?.coordinates?.sourceRegionId ? { id: initial.coordinates.sourceRegionId, label: "Vùng đã gắn trong hồ sơ" } : null,
+  );
+  const [selected, setSelected] = useState<ParcelSelection | null>(() => savedParcel(initial));
+  const [coordinateGeometry, setCoordinateGeometry] = useState<Geometry | null>(initial?.coordinates?.geometry ?? null);
+  const [saveState, setSaveState] = useState("");
+  const [saveBusy, setSaveBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const saveRequest = useRef<AbortController | null>(null);
+  const readOnly = saved?.status === "COMPLETED";
+  const pinnedGroup = groups.find(item => item.publishedVersions.some(version => version.id === form.activeMapVersionId));
+  const group = selection ? groups.find(item => item.code === selection.groupCode) ?? null : pinnedGroup ?? groups[0] ?? null;
+  const versionId = selection ? selection.versionId : form.activeMapVersionId;
+  const version = group?.publishedVersions.find(item => item.id === versionId) ?? null;
+  const pinnedMissing = Boolean(form.activeMapVersionId && groups.length && !pinnedGroup);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    void listMaps(abort.signal).then(result => {
+      if (!abort.signal.aborted) setGroups(result);
+    }).catch((failure: unknown) => {
+      if (abort.signal.aborted) return;
+      if (isExpiredSession(failure)) onSessionExpired();
+      else setMapError(requestError(failure));
+    });
+    return () => abort.abort();
+  }, [onSessionExpired, mapReload]);
+
+  useEffect(() => {
+    const parcel = savedParcel(initial);
+    if (!parcel || !parcel.sheetNumber || !parcel.parcelNumber) return;
+    const abort = new AbortController();
+    void findParcel(parcel.versionId, parcel.sheetNumber, parcel.parcelNumber, abort.signal).then(found => {
+      if (!abort.signal.aborted && found.id === parcel.id) {
+        setSelected(current => current?.id === found.id ? { ...current, geometry: found.geometry } : current);
+      }
+    }).catch((failure: unknown) => {
+      if (!abort.signal.aborted && isExpiredSession(failure)) onSessionExpired();
+    });
+    return () => abort.abort();
+  }, [initial, onSessionExpired]);
+
+  useEffect(() => () => saveRequest.current?.abort(), []);
+
+  function browse(nextGroup: MapGroup, nextVersionId: string | null) {
+    setSelection({ groupCode: nextGroup.code, versionId: nextVersionId });
+    if (nextVersionId && !readOnly) setForm(current => ({ ...current, activeMapVersionId: nextVersionId }));
+  }
+
+  function selectParcel(parcel: Parcel, sourceVersion: string) {
+    if (readOnly) return;
+    setSelected({
+      id: parcel.id, versionId: sourceVersion, geometry: parcel.geometry,
+      sheetNumber: parcel.sheetNumber, parcelNumber: parcel.parcelNumber,
+    });
+    setEvidence(null);
+    setForm(current => ({
+      ...current, selectedParcelVersionId: parcel.id, sheetNumber: parcel.sheetNumber, parcelNumber: parcel.parcelNumber,
+    }));
+  }
+
+  function selectFeature(feature: MapFeature) {
+    if (feature.properties.kind === "PARCEL" && feature.properties.sheetNumber && feature.properties.parcelNumber && version) {
+      selectParcel({
+        id: feature.id, geometry: feature.geometry, computedAreaM2: null, geometryStatus: "VERIFIED",
+        sheetNumber: feature.properties.sheetNumber, parcelNumber: feature.properties.parcelNumber,
+      }, version.id);
+    }
+  }
+
+  function bindCoordinateSource(source: { id: string; label: string } | null) {
+    setCoordinateSource(source);
+    setForm(current => current.coordinates
+      ? { ...current, coordinates: { ...current.coordinates, sourceRegionId: source?.id ?? null } }
+      : current);
+  }
+
+  function applyCoordinates(coordinates: CoordinateInput | null, geometry: Geometry | null) {
+    setCoordinateGeometry(geometry);
+    setForm(current => ({ ...current, coordinates }));
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saveRequest.current || readOnly || conflict || !form.title.trim()) return;
+    const abort = new AbortController();
+    saveRequest.current = abort;
+    setSaveBusy(true);
+    setSaveState("Đang lưu hồ sơ…");
+    try {
+      const result = await saveCase(form, saved, abort.signal);
+      if (abort.signal.aborted) return;
+      if (!saved) {
+        onCreated(result.id);
+        return;
+      }
+      setSaved(result);
+      setSaveState("Đã lưu hồ sơ.");
+    } catch (failure) {
+      if (abort.signal.aborted) return;
+      if (isExpiredSession(failure)) onSessionExpired();
+      else {
+        setSaveState(requestError(failure));
+        if (failure instanceof CoreApiError && failure.status === 409) setConflict(true);
+      }
+    } finally {
+      if (!abort.signal.aborted) setSaveBusy(false);
+      saveRequest.current = null;
+    }
+  }
+
+  return (
+    <div className="core-case">
+      <div className="core-case-bar">
+        <button type="button" onClick={onBack}>Danh sách hồ sơ</button>
+        <h1>{saved?.code ?? "Tạo hồ sơ"}</h1>
+        <div className="core-panel-toggles">
+          <button type="button" aria-expanded={leftOpen} aria-controls="core-local"
+            onClick={() => setLeftOpen(open => !open)}>Dữ liệu địa chính</button>
+          <button type="button" aria-expanded={rightOpen} aria-controls="core-documents"
+            onClick={() => setRightOpen(open => !open)}>Tài liệu hồ sơ</button>
+        </div>
+      </div>
+      <div className="core-grid" data-left={leftOpen} data-right={rightOpen}>
+        <aside id="core-local" className="core-panel" aria-label="Dữ liệu địa chính" hidden={!leftOpen}>
+          <h2>Dữ liệu địa chính</h2>
+          <ParcelPanel group={group} version={version} mapGroups={groups} selected={selected} coordinates={form.coordinates}
+            coordinateSource={coordinateSource} readOnly={readOnly || saveBusy} onSelectParcel={selectParcel}
+            onCoordinates={applyCoordinates} onSessionExpired={onSessionExpired}
+            onClearCoordinateSource={() => bindCoordinateSource(null)}
+            onEvidence={(linkId, attributeId, parcelVersionId, datasetVersionId) => {
+              setEvidence({ linkId, attributeId, parcelVersionId, datasetVersionId });
+              setRightOpen(true);
+            }} />
+        </aside>
+        <section className="core-center" aria-label="Bản đồ và thông tin hồ sơ">
+          <div className="core-map-tools">
+            <div className="core-fields-two">
+              <label>Nhóm bản đồ
+                <select value={group?.code ?? ""} disabled={!groups.length || saveBusy} onChange={event => {
+                  const next = groups.find(item => item.code === event.currentTarget.value);
+                  if (next) browse(next, next.defaultVersionId);
+                }}>
+                  {!groups.length && <option value="">Chưa tải danh mục</option>}
+                  {groups.map(item => <option key={item.code} value={item.code}>{item.label}</option>)}
+                </select>
+              </label>
+              <label>Phiên bản công bố
+                <select value={version?.id ?? ""} disabled={!group?.publishedVersions.length || saveBusy}
+                  onChange={event => { if (group && event.currentTarget.value) browse(group, event.currentTarget.value); }}>
+                  <option value="">Chọn phiên bản</option>
+                  {group?.publishedVersions.map(item => <option key={item.id} value={item.id}>Phiên bản {item.versionNumber}</option>)}
+                </select>
+              </label>
+            </div>
+            {mapError && <p role="status" className="core-error">{mapError} <button type="button" onClick={() => {
+              setMapError("");
+              setMapReload(value => value + 1);
+            }}>Thử lại</button></p>}
+            {pinnedMissing && <p role="status" className="core-warning">
+              {saved?.mapAvailability === "ARCHIVED" ? "Phiên bản gắn với hồ sơ đã lưu trữ." : "Phiên bản gắn với hồ sơ hiện không khả dụng."}
+              {" "}ID phiên bản được giữ cho đến khi anh/chị chọn và lưu phiên bản khác.
+            </p>}
+            {group && !group.publishedVersions.length && <p className="core-muted">Nhóm này chưa có phiên bản công bố.</p>}
+            {version && <p className="core-muted">{group?.label} · v{version.versionNumber} · {availability[version.availability]}</p>}
+            <div className="core-map-options">
+              <label><input type="checkbox" checked={showAnalysis} onChange={event => setShowAnalysis(event.currentTarget.checked)} />
+                Ranh giới tra cứu</label>
+              <label>Độ trong suốt bản đồ nguồn <input type="range" min="0" max="1" step="0.05" value={1 - opacity}
+                aria-valuetext={Math.round((1 - opacity) * 100) + "%"}
+                onChange={event => setOpacity(1 - event.currentTarget.valueAsNumber)} /></label>
+            </div>
           </div>
-          <button className="appraisal-primary" type="button" onClick={() => openPanel({ mode: "create" })}>
-            <span aria-hidden="true">+</span> Tạo hồ sơ
-          </button>
-        </div>
-
-        {notice && <p className="appraisal-feedback" role="status">{notice}</p>}
-        {feedback && <p className="appraisal-feedback" role="status">{feedback}</p>}
-
-        <div ref={panelRef} tabIndex={-1}>
-          {(panel?.mode === "create" || editedCase) && (
-            <form key={editedCase?.code ?? "create"} className="appraisal-editor"
-              aria-labelledby="appraisal-editor-title" onSubmit={saveCase}>
-              <h2 id="appraisal-editor-title">{editedCase ? `Sửa hồ sơ ${editedCase.code}` : "Tạo hồ sơ mẫu"}</h2>
-              <label>Nội dung thẩm định<input name="title" required maxLength={160} defaultValue={editedCase?.title} /></label>
-              <label>Số thửa<input name="parcel" maxLength={30} defaultValue={editedCase?.parcel} /></label>
-              <div className="appraisal-editor-actions">
-                <button className="appraisal-primary" type="submit">{editedCase ? "Lưu thay đổi" : "Lưu hồ sơ mẫu"}</button>
-                <button type="button" onClick={() => setPanel(null)}>Hủy</button>
+          <MapCanvas version={version} targetGeometry={coordinateGeometry ?? selected?.geometry ?? null}
+            panelLayout={String(leftOpen) + String(rightOpen)} showAnalysis={showAnalysis} opacity={opacity}
+            onFeatureSelect={selectFeature} onSessionExpired={onSessionExpired} />
+          <div className="core-legend" aria-label="Chú giải bản đồ">
+            <span><i className="core-key-target" /> Thửa đang xét</span>
+            {showAnalysis && <span><i className="core-key-analysis" /> Ranh giới tra cứu</span>}
+          </div>
+          {version && <ScanLinks key={version.id} versionId={version.id} onSessionExpired={onSessionExpired} />}
+          <form className="core-form core-case-form" onSubmit={event => void submit(event)}>
+            <fieldset className="core-fieldset" disabled={readOnly || saveBusy}>
+              <legend>Thông tin hồ sơ</legend>
+              <label>Nội dung thẩm định<input value={form.title} required maxLength={255}
+                onChange={event => setForm({ ...form, title: event.currentTarget.value })} /></label>
+              <div className="core-fields-two">
+                <label>Số tờ hồ sơ<input value={form.sheetNumber ?? ""} maxLength={30}
+                  onChange={event => setForm({ ...form, sheetNumber: event.currentTarget.value })} /></label>
+                <label>Số thửa hồ sơ<input value={form.parcelNumber ?? ""} maxLength={30}
+                  onChange={event => setForm({ ...form, parcelNumber: event.currentTarget.value })} /></label>
               </div>
-            </form>
-          )}
-
-          {selected && (
-            <section className="appraisal-editor" aria-label="Chi tiết hồ sơ mẫu">
-              <div className="appraisal-detail-heading">
-                <h2>{selected.title}</h2>
-                <button type="button" onClick={() => setPanel(null)}>Đóng chi tiết</button>
-              </div>
-              <dl>
-                <div><dt>Mã hồ sơ</dt><dd>{selected.code}</dd></div>
-                <div><dt>Số thửa</dt><dd>{selected.parcel || "Chưa nhập"}</dd></div>
-                <div><dt>Người phụ trách</dt><dd>{selected.assignee}</dd></div>
-                <div><dt>Trạng thái</dt><dd>{selected.status}</dd></div>
-                <div><dt>Ngày nhập hồ sơ</dt><dd>{formatDate(selected.enteredAt)}</dd></div>
-                <div><dt>Cập nhật</dt><dd>{formatDate(selected.updatedAt)}</dd></div>
-              </dl>
-            </section>
-          )}
-
-          {pendingDeletion && (
-            <section className="appraisal-editor" aria-labelledby="appraisal-delete-title">
-              <h2 id="appraisal-delete-title">Xóa hồ sơ mẫu {pendingDeletion.code}?</h2>
-              <p>{pendingDeletion.title}</p>
-              <div className="appraisal-editor-actions">
-                <button type="button" onClick={() => setPanel(null)}>Giữ hồ sơ</button>
-                <button className="appraisal-delete-confirm" type="button" onClick={() => deleteCase(pendingDeletion)}>
-                  Xác nhận xóa
-                </button>
-              </div>
-            </section>
-          )}
-        </div>
-
-        <div className="appraisal-list-controls">
-          <label className="appraisal-code-search">
-            Tìm theo mã hồ sơ
-            <input type="search" placeholder="Ví dụ HS-2026-008" value={caseCode}
-              onChange={event => setCaseCode(event.currentTarget.value)} />
-          </label>
-          <fieldset className="appraisal-date-range" aria-describedby={invalidRange ? "appraisal-date-error" : undefined}>
-            <legend className="appraisal-visually-hidden">Ngày nhập hồ sơ</legend>
-            <label>Từ ngày<input type="date" value={fromDate} aria-invalid={invalidRange}
-              onChange={event => setFromDate(event.currentTarget.value)} /></label>
-            <label>Đến ngày<input type="date" value={toDate} aria-invalid={invalidRange}
-              onChange={event => setToDate(event.currentTarget.value)} /></label>
-            {(fromDate || toDate) && (
-              <button className="appraisal-date-clear" type="button" onClick={clearDateRange}>Xóa ngày lọc</button>
-            )}
-          </fieldset>
-        </div>
-        {invalidRange && <p id="appraisal-date-error" className="appraisal-date-error" role="status">
-          Ngày kết thúc phải bằng hoặc sau ngày bắt đầu.
-        </p>}
-
-        <div className="appraisal-table-scroll" tabIndex={0} role="region" aria-label="Danh sách hồ sơ thẩm định">
-          <table className="appraisal-table">
-            <thead>
-              <tr>
-                <th scope="col">Mã hồ sơ</th><th scope="col">Nội dung thẩm định</th>
-                <th scope="col">Ngày nhập hồ sơ</th><th scope="col">Cập nhật</th>
-                <th scope="col" className="appraisal-actions-cell">Thao tác</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visibleCases.map(item => (
-                <tr key={item.code}>
-                  <td className="appraisal-code">{item.code}</td>
-                  <td><button className="appraisal-case-link" type="button"
-                    onClick={() => openPanel({ mode: "details", item })}>{item.title}<span aria-hidden="true">↗</span></button></td>
-                  <td><time dateTime={item.enteredAt}>{formatDate(item.enteredAt)}</time></td>
-                  <td><time dateTime={item.updatedAt}>{formatDate(item.updatedAt)}</time></td>
-                  <td className="appraisal-actions-cell">
-                    <div className="appraisal-row-actions">
-                      <button type="button" aria-label={`Sửa ${item.code}`} title="Sửa hồ sơ"
-                        onClick={() => openPanel({ mode: "edit", item })}>
-                        <svg className="appraisal-icon" viewBox="0 0 24 24" aria-hidden="true">
-                          <path d="m4 16-1 5 5-1L21 7l-4-4L4 16Zm11-11 4 4" />
-                        </svg>
-                      </button>
-                      <button className="appraisal-delete-action" type="button" aria-label={`Xóa ${item.code}`}
-                        title="Xóa hồ sơ" onClick={() => openPanel({ mode: "delete", item })}>
-                        <svg className="appraisal-icon" viewBox="0 0 24 24" aria-hidden="true">
-                          <path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" />
-                        </svg>
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {visibleCases.length === 0 && (
-                <tr><td colSpan={5}>
-                  {invalidRange && "Hãy kiểm tra lại khoảng ngày nhập."}
-                  {!invalidRange && codeQuery && "Không có hồ sơ phù hợp với mã và khoảng ngày đã nhập."}
-                  {!invalidRange && !codeQuery && "Không có hồ sơ trong khoảng ngày đã chọn."}
-                </td></tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-        <p className="appraisal-total" aria-live="polite">{visibleCases.length} hồ sơ</p>
-        <p className="appraisal-demo-note">Dữ liệu mẫu. Thay đổi sẽ mất khi tải lại trang.</p>
-      </main>
+              <label>Ghi chú<textarea rows={3} value={form.notes ?? ""} maxLength={10000}
+                onChange={event => setForm({ ...form, notes: event.currentTarget.value })} /></label>
+              <label>Trạng thái hồ sơ<select value={form.status}
+                onChange={event => setForm({ ...form, status: event.currentTarget.value === "IN_PROGRESS" ? "IN_PROGRESS" : "DRAFT" })}>
+                <option value="DRAFT">Nháp</option><option value="IN_PROGRESS">Đang xử lý</option>
+                {readOnly && <option value="COMPLETED">Hoàn tất</option>}
+              </select></label>
+              <button type="submit" className="core-primary" disabled={conflict}>Lưu hồ sơ</button>
+            </fieldset>
+            {saveState && <p role="status">{saveState}</p>}
+            {conflict && <button type="button" onClick={onReload}>Tải bản đã lưu mới nhất</button>}
+          </form>
+        </section>
+        <aside id="core-documents" className="core-panel" aria-label="Tài liệu hồ sơ" hidden={!rightOpen}>
+          <h2>Tài liệu hồ sơ</h2>
+          <CaseDocumentsPanel caseId={saved?.id ?? null} evidence={evidence} readOnly={readOnly || saveBusy}
+            onCloseEvidence={() => setEvidence(null)} onSessionExpired={onSessionExpired}
+            onSelectSource={(id, label) => bindCoordinateSource({ id, label })} />
+        </aside>
+      </div>
     </div>
   );
+}
+
+function ScanLinks({ versionId, onSessionExpired }: { versionId: string; onSessionExpired: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [scans, setScans] = useState<MapScan[] | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    const abort = new AbortController();
+    void readScans(versionId, abort.signal).then(result => {
+      if (!abort.signal.aborted) setScans(result);
+    }).catch((failure: unknown) => {
+      if (abort.signal.aborted) return;
+      if (isExpiredSession(failure)) onSessionExpired();
+      else setError(requestError(failure));
+    });
+    return () => abort.abort();
+  }, [onSessionExpired, open, versionId]);
+
+  return (
+    <details className="core-scan" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>Bản quét theo tờ</summary>
+      {error ? <p role="status">{error}</p> : scans === null ? <p>Đang đọc danh mục…</p>
+        : scans.length ? <ul>{scans.map(scan => (
+          <li key={scan.sheetId}>
+            <a target="_blank" rel="noopener noreferrer"
+              href={"/api/map-versions/" + encodeURIComponent(versionId) + "/scans/" + encodeURIComponent(scan.sheetId) + "/content"}>
+              Tờ {scan.sheetNumber} · {scan.originalName}
+            </a>
+          </li>
+        ))}</ul> : <p>Phiên bản chưa có bản quét để mở riêng.</p>}
+    </details>
+  );
+}
+
+function savedParcel(item: CaseDetail | null): ParcelSelection | null {
+  if (!item?.selectedParcelVersionId || !item.selectedParcelMapVersionId) return null;
+  return {
+    id: item.selectedParcelVersionId, versionId: item.selectedParcelMapVersionId, geometry: null,
+    sheetNumber: item.selectedParcelSheetNumber ?? item.sheetNumber,
+    parcelNumber: item.selectedParcelNumber ?? item.parcelNumber,
+  };
+}
+
+function toForm(item: CaseDetail): CaseForm {
+  const input = item.coordinates;
+  return {
+    title: item.title, notes: item.notes, sheetNumber: item.sheetNumber, parcelNumber: item.parcelNumber,
+    status: item.status, activeMapVersionId: item.activeMapVersionId, selectedParcelVersionId: item.selectedParcelVersionId,
+    coordinates: input ? {
+      datasetVersionId: input.datasetVersionId, srid: input.srid, axisOrder: input.axisOrder,
+      points: input.points, sourceRegionId: input.sourceRegionId,
+    } : null,
+  };
 }

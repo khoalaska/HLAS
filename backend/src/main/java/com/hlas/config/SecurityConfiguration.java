@@ -30,13 +30,35 @@ public class SecurityConfiguration {
         var password = PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/api/auth/password");
         var accounts = PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/api/admin/accounts");
         var unauthorized = new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED);
+        var paths = PathPatternRequestMatcher.withDefaults();
+        var appraisal = new OrRequestMatcher(
+                paths.matcher(HttpMethod.GET, "/api/maps"),
+                paths.matcher(HttpMethod.GET, "/api/map-versions/{versionId}/parcels"),
+                paths.matcher(HttpMethod.GET, "/api/map-versions/{versionId}/parcels/{parcelVersionId}/attributes"),
+                paths.matcher(HttpMethod.GET, "/api/map-versions/{versionId}/features"),
+                paths.matcher(HttpMethod.GET, "/api/map-versions/{versionId}/scans"),
+                paths.matcher(HttpMethod.GET, "/api/map-versions/{versionId}/scans/{sheetId}/content"),
+                paths.matcher(HttpMethod.GET, "/api/map-versions/{versionId}/rasters/{rasterId}/content"),
+                paths.matcher(HttpMethod.POST, "/api/geometries/validate"),
+                paths.matcher(HttpMethod.GET, "/api/evidence/{linkId}"),
+                paths.matcher(HttpMethod.GET, "/api/evidence/{linkId}/content"),
+                paths.matcher(HttpMethod.GET, "/api/evidence/{linkId}/preview"),
+                paths.matcher(HttpMethod.GET, "/api/appraisal/cases"),
+                paths.matcher(HttpMethod.POST, "/api/appraisal/cases"),
+                paths.matcher(HttpMethod.GET, "/api/appraisal/cases/{caseId}"),
+                paths.matcher(HttpMethod.PATCH, "/api/appraisal/cases/{caseId}"),
+                paths.matcher(HttpMethod.GET, "/api/appraisal/cases/{caseId}/documents"),
+                paths.matcher(HttpMethod.POST, "/api/appraisal/cases/{caseId}/documents"),
+                paths.matcher(HttpMethod.GET, "/api/appraisal/cases/{caseId}/documents/{documentId}/content"),
+                paths.matcher(HttpMethod.GET, "/api/appraisal/cases/{caseId}/documents/{documentId}/regions"),
+                paths.matcher(HttpMethod.POST, "/api/appraisal/cases/{caseId}/documents/{documentId}/regions"));
 
         http.securityContext(security -> security.securityContextRepository(contexts))
                 .csrf(csrf -> csrf.csrfTokenRepository(csrfTokens))
                 .requestCache(cache -> cache.disable())
                 .exceptionHandling(errors -> errors
                         .defaultAuthenticationEntryPointFor(unauthorized,
-                                new OrRequestMatcher(session, password, accounts))
+                                new OrRequestMatcher(session, password, accounts, appraisal))
                         .defaultAuthenticationEntryPointFor(new HttpStatusEntryPoint(HttpStatus.FORBIDDEN),
                                 AnyRequestMatcher.INSTANCE))
                 .logout(logout -> logout.logoutUrl("/api/auth/logout")
@@ -46,7 +68,7 @@ public class SecurityConfiguration {
                 .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/health", "/api/auth/csrf").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
-                .requestMatchers(session, password, accounts).authenticated()
+                .requestMatchers(session, password, accounts, appraisal).authenticated()
                 .anyRequest().denyAll());
 
         return http.build();
