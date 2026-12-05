@@ -4,6 +4,8 @@ import java.time.Instant;
 import java.util.Locale;
 import java.util.UUID;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -15,6 +17,7 @@ import com.hlas.auth.UserRepository.Account;
 
 @Service
 class AuthService {
+    private static final Logger LOGGER = LoggerFactory.getLogger(AuthService.class);
     private static final int MIN_NEW_PASSWORD_LENGTH = 6;
     private static final int MAX_PASSWORD_LENGTH = 128;
 
@@ -38,7 +41,7 @@ class AuthService {
         if (account != null) {
             hash = account.passwordHash();
         }
-        boolean matches = passwords.matches(password, hash);
+        boolean matches = matchesStoredPassword(password, hash);
         if (!matches || account == null || !"ACTIVE".equals(account.status())) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
@@ -57,7 +60,7 @@ class AuthService {
 
     Account changePassword(Account account, String currentPassword, String newPassword) {
         if (!validLength(currentPassword, 1) || !validLength(newPassword, MIN_NEW_PASSWORD_LENGTH)
-                || currentPassword.equals(newPassword) || !passwords.matches(currentPassword, account.passwordHash())) {
+                || currentPassword.equals(newPassword) || !matchesStoredPassword(currentPassword, account.passwordHash())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
         return users.updatePassword(account, passwords.encode(newPassword))
@@ -91,6 +94,30 @@ class AuthService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
         users.insert(normalized, displayName.strip(), passwords.encode(password), role);
+    }
+
+    private boolean matchesStoredPassword(String password, String hash) {
+        if (!hasExpectedHashFormat(hash)) {
+            LOGGER.warn("Mã băm mật khẩu lưu trữ sai định dạng.");
+
+            // Giữ một lần so khớp PBKDF2 như khi tài khoản không tồn tại.
+            passwords.matches(password, dummyHash);
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+        return passwords.matches(password, hash);
+    }
+
+    private boolean hasExpectedHashFormat(String hash) {
+        if (hash == null || hash.length() != dummyHash.length()) {
+            return false;
+        }
+
+        for (int index = 0; index < hash.length(); index++) {
+            if (Character.digit(hash.charAt(index), 16) < 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String normalize(String username) {

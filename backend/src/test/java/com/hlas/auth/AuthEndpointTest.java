@@ -5,10 +5,14 @@ import java.util.Optional;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -18,9 +22,15 @@ import com.hlas.auth.UserRepository.Account;
 import com.hlas.config.SecurityConfiguration;
 import tools.jackson.databind.ObjectMapper;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -58,6 +68,51 @@ class AuthEndpointTest {
         send(session, "/api/auth/login", LOGIN, 401);
         when(users.findByUsername("example")).thenReturn(Optional.of(locked));
         send(session, "/api/auth/login", LOGIN, 401);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void rejectsMalformedStoredHashesWithTheSameResponseAsWrongPassword(CapturedOutput output) throws Exception {
+        Account active = account("APPRAISAL_SPECIALIST", "ACTIVE", false);
+        when(users.findByUsername("example")).thenReturn(Optional.of(active));
+        MockHttpServletResponse wrongPassword = send(new MockHttpSession(), "/api/auth/login", """
+                {"username":"example","password":"wrong-fixture-password"}
+                """, 401);
+
+        String malformedHash = "g".repeat(active.passwordHash().length());
+        String[] invalidHashes = {"abc", "ab12", malformedHash, " ", "", null};
+        for (String hash : invalidHashes) {
+            when(users.findByUsername("example")).thenReturn(Optional.of(new Account(
+                    active.id(), hash, active.role(), active.status(), false, active.updatedAt())));
+            assertSameLoginFailure(wrongPassword, send(new MockHttpSession(), "/api/auth/login", LOGIN, 401));
+        }
+
+        when(users.findByUsername("example")).thenReturn(Optional.of(new Account(
+                active.id(), malformedHash, active.role(), "DISABLED", false, active.updatedAt())));
+        assertSameLoginFailure(wrongPassword, send(new MockHttpSession(), "/api/auth/login", LOGIN, 401));
+
+        when(users.findByUsername("example")).thenReturn(Optional.of(new Account(
+                active.id(), active.passwordHash(), active.role(), "DISABLED", false, active.updatedAt())));
+        assertSameLoginFailure(wrongPassword, send(new MockHttpSession(), "/api/auth/login", LOGIN, 401));
+
+        when(users.findByUsername("example")).thenReturn(Optional.empty());
+        assertSameLoginFailure(wrongPassword, send(new MockHttpSession(), "/api/auth/login", LOGIN, 401));
+        assertTrue(output.getAll().contains("Mã băm mật khẩu lưu trữ sai định dạng."));
+        assertFalse(output.getAll().contains(malformedHash));
+        assertFalse(output.getAll().contains("temporary-test-password"));
+    }
+
+    @Test
+    void rejectsPasswordChangeWhenTheStoredHashBecomesMalformed() throws Exception {
+        Account active = account("APPRAISAL_SPECIALIST", "ACTIVE", false);
+        MockHttpSession session = signIn(active);
+        when(users.findById(active.id())).thenReturn(Optional.of(new Account(
+                active.id(), "abc", active.role(), active.status(), false, active.updatedAt())));
+
+        send(session, "/api/auth/password", """
+                {"currentPassword":"temporary-test-password","newPassword":"new-fixture-password"}
+                """, 401);
+        verify(users, never()).updatePassword(any(Account.class), anyString());
     }
 
     @Test
@@ -118,12 +173,18 @@ class AuthEndpointTest {
         return session;
     }
 
-    private void send(MockHttpSession session, String path, String body, int expectedStatus) throws Exception {
+    private static void assertSameLoginFailure(MockHttpServletResponse expected, MockHttpServletResponse actual) {
+        assertEquals(expected.getErrorMessage(), actual.getErrorMessage());
+        assertArrayEquals(expected.getContentAsByteArray(), actual.getContentAsByteArray());
+    }
+
+    private MockHttpServletResponse send(MockHttpSession session, String path, String body, int expectedStatus)
+            throws Exception {
         var response = mvc.perform(get("/api/auth/csrf").session(session))
                 .andExpect(status().isOk()).andReturn().getResponse();
         String token = json.readTree(response.getContentAsString()).path("token").asText();
-        mvc.perform(post(path).session(session).header("X-CSRF-TOKEN", token)
+        return mvc.perform(post(path).session(session).header("X-CSRF-TOKEN", token)
                         .contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().is(expectedStatus));
+                .andExpect(status().is(expectedStatus)).andReturn().getResponse();
     }
 }
