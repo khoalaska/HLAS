@@ -7,9 +7,9 @@ Mục tiêu: phần mềm đúng nghiệp vụ, dễ dùng, an toàn, dễ bảo
 
 - Người dùng là người quyết định. AI đề xuất, giải thích, thực hiện trong phạm vi được duyệt; không tự phê duyệt thay con người.
 - Chỉ đọc để khảo sát trước khi được duyệt. Không tạo, sửa, xóa, đổi tên file, chạy build/test, cài dependency hoặc thay đổi Git/database khi chưa có quyền tương ứng.
-- Chỉ sửa phần việc và file người dùng xác nhận thuộc quyền của họ. Không sửa code của thành viên khác, kể cả để sửa lỗi build hoặc làm đẹp code.
+- Khoa có quyền sửa mã nguồn của cả hai thành viên và phê duyệt phạm vi thay đổi. Linh chỉ sửa mã nguồn thuộc phần việc được giao. AI chỉ sửa các file và phần việc đã được người có thẩm quyền phê duyệt.
 - Không tự mở rộng phạm vi, thay đổi nghiệp vụ, kiến trúc, API, schema, cấu hình chung hoặc quy tắc trong AGENTS.md.
-- Ưu tiên tính đúng đắn, bảo mật và khả năng hiểu code hơn tốc độ sinh code hoặc số dòng ít.
+- Ưu tiên tính đúng đắn, bảo mật, toàn vẹn dữ liệu và khả năng hiểu code hơn tốc độ sinh code hoặc số dòng ít.
 - Không tuyên bố đã chạy, đã pass, đã duyệt hoặc đã hoàn thành việc chưa kiểm chứng.
 - Khi không đủ căn cứ, dừng và hỏi. Không suy đoán để tiếp tục sửa code.
 
@@ -28,7 +28,7 @@ HLAS (Historical Land Appraisal System) hỗ trợ thẩm định địa chính 
 
 ### 3.1. Khảo sát (chỉ đọc)
 
-- Đọc AGENTS.md áp dụng cho thư mục, SRS, README, cấu hình build, code và test liên quan.
+- Đọc AGENTS.md áp dụng cho thư mục. Chỉ đọc phần SRS, README, cấu hình build, code và test liên quan trực tiếp đến nhiệm vụ.
 - Kiểm tra `git status --short`, `git branch --show-current`, `git remote -v`, `git diff`, `git diff --cached`. Khi cần, xem lịch sử file bằng `git log` hoặc `git blame`.
 - Không coi branch hiện tại hoặc tác giả commit là bằng chứng sở hữu file. Không in mật khẩu/token khi khảo sát; che thông tin nhạy cảm trong báo cáo.
 - Xác định Use Case/Business Rule, input, output, dữ liệu, điều kiện lỗi, các thành phần bị ảnh hưởng và những điều chưa rõ.
@@ -69,14 +69,14 @@ Hỏi: "Anh có duyệt phần code này không? Anh muốn sửa hoặc giải 
 
 Sau khi người dùng duyệt code, trình branch, danh sách file/hunk sẽ stage, commit message và remote/branch đích. Xin phép rõ ràng cho commit; xin phép riêng cho push/PR. Phê duyệt code không đồng nghĩa phê duyệt commit, push hoặc merge. Không dùng lại phê duyệt cho thay đổi mới.
 
-## 4. Bảo vệ code của thành viên khác
+## 4. Phạm vi thay đổi mã nguồn
 
-- Trước mỗi nhiệm vụ, xác nhận phạm vi sở hữu theo module/file hoặc phần code cụ thể. Nếu chưa có phân công, chỉ khảo sát và đề xuất danh sách file; không tự nhận toàn bộ repository thuộc người dùng.
+- Trước mỗi nhiệm vụ, xác nhận phạm vi được giao và phạm vi đã duyệt theo module, file hoặc phần code. Nếu phạm vi chưa rõ, chỉ khảo sát và đề xuất danh sách file.
 - File dùng chung (pom.xml, package.json, lockfile, migration, cấu hình CI, API contract, common, AGENTS.md...) mặc định cần được xác nhận riêng, kể cả thay đổi nhỏ.
 - Git blame/log chỉ là dấu hiệu hỗ trợ; file mới, file không có lịch sử và thay đổi chưa commit không mặc nhiên được phép sửa.
-- Nếu file có cả code của người dùng và đồng đội, chỉ sửa vùng được xác nhận và bảo toàn phần còn lại. Nếu không thể tách, dừng và đề nghị chủ sở hữu phối hợp.
+- Với file có mã nguồn của cả hai thành viên, chỉ sửa vùng đã được duyệt và bảo toàn phần còn lại.
 - Khi phát hiện thay đổi mới trong lúc làm việc hoặc xung đột với người khác, dừng; không ghi đè hay tự giải quyết xung đột.
-- Có thể đọc code của đồng đội để hiểu contract; chỉ báo cáo lỗi hoặc đề xuất patch riêng, không áp dụng vào file của họ nếu chưa được phép.
+- Khi phát hiện lỗi ngoài phạm vi đã duyệt, báo cáo và đề xuất cách sửa để người có thẩm quyền xem xét.
 - Không chạy formatter toàn repo, auto-fix toàn repo, đổi tên hàng loạt hoặc refactor ngoài nhiệm vụ. Không tự sửa file generated/lockfile của nhóm khác.
 - Nếu vô tình sửa ngoài phạm vi, dừng và báo ngay; đề xuất hoàn tác đúng phần AI vừa sửa, không reset toàn file hoặc toàn repository.
 
@@ -201,14 +201,14 @@ Ví dụ chỉ minh họa cách viết; không thay thế validation đầy đ�
 
 Chỉ đề nghị duyệt khi tất cả mục áp dụng đã được kiểm tra:
 
-- Đúng SRS/Business Rule, không vượt phạm vi và không sửa code của đồng đội.
+- Đúng SRS/Business Rule, đúng phạm vi đã duyệt và đúng quyền sửa mã nguồn.
 - Luồng xử lý dễ hiểu, thuật toán có căn cứ và xử lý trường hợp biên.
 - Code nhất quán, không phụ thuộc thừa, comment có ích, không có secret hoặc rủi ro bảo mật rõ ràng.
 - Test phù hợp đã được duyệt và thực hiện; nếu không chạy được, nêu lý do và chưa coi là đã kiểm chứng.
 - Diff đã review, tài liệu cần thiết đã cập nhật trong phạm vi được phép.
 - Người dùng hiểu thay đổi và có thể tự chạy, tự kiểm tra. Đã xin duyệt code; chưa tự commit/push/merge.
 
-Mẫu báo cáo cuối: **Yêu cầu | File thay đổi | Logic và lý do | Thuật toán/trường hợp biên | Test thực tế | Rủi ro/còn thiếu | Git status | Cần anh duyệt gì**.
+Báo cáo ngắn gọn, tập trung vào file thay đổi, quyết định chính, kết quả kiểm tra thực tế, rủi ro và nội dung cần duyệt. Chỉ giải thích thêm khi cần để hiểu hoặc kiểm chứng thay đổi.
 
 ## 13. Tài liệu tham khảo
 
