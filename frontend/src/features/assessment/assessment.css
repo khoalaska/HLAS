@@ -1,0 +1,122 @@
+.assessment-summary {
+  display: grid;
+  gap: 1rem;
+  color: var(--core-ink, #162e2a);
+}
+
+.assessment-summary :is(h2, h3, h4, p) {
+  margin: 0;
+}
+
+.assessment-table-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--core-line, #d8e2dd);
+  border-radius: .5rem;
+}
+
+.assessment-table {
+  width: 100%;
+  min-width: 43rem;
+  background: var(--core-paper, #fff);
+  border-collapse: collapse;
+}
+
+.assessment-table :is(th, td) {
+  padding: .75rem;
+  border-bottom: 1px solid var(--core-line, #d8e2dd);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.assessment-table thead {
+  background: #edf4ef;
+}
+
+.assessment-table tr:last-child td,
+.assessment-table tbody tr:last-child th {
+  border-bottom: 0;
+}
+
+.assessment-table small {
+  display: block;
+  margin-top: .25rem;
+  color: var(--core-muted, #52665e);
+}
+
+.assessment-summary button.assessment-source {
+  display: block;
+  min-height: 2rem;
+  padding: .15rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--core-accent, #145e48);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.assessment-result + .assessment-result {
+  margin-top: .35rem;
+}
+
+.assessment-result span {
+  display: inline-block;
+  padding: .1em .45em;
+  border-radius: .25em;
+  background: #eef1ef;
+}
+
+.assessment-result [data-status="MATCH"] { background: #e3f3e8; color: #18533a; }
+.assessment-result [data-status="MISMATCH"] { background: #fbece8; color: #872f24; }
+.assessment-result [data-status="UNVERIFIED"] { background: #fff1d4; color: #674505; }
+
+.assessment-summary :is(.assessment-review, .assessment-planning, .assessment-notes) {
+  display: grid;
+  gap: .65rem;
+}
+
+.assessment-review-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: .75rem;
+}
+
+.assessment-review-grid > div,
+.assessment-planning-group {
+  padding: .75rem;
+  border: 1px solid var(--core-line, #d8e2dd);
+  border-radius: .5rem;
+  background: var(--core-paper, #fff);
+}
+
+.assessment-summary :is(.assessment-review-grid, .assessment-planning-group) h4 {
+  margin-bottom: .35rem;
+}
+
+.assessment-summary ul {
+  padding-left: 1.2rem;
+  margin: 0;
+}
+
+.assessment-planning-group dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, max-content));
+  gap: .25rem 1rem;
+  margin: .5rem 0;
+  overflow-wrap: anywhere;
+}
+
+.assessment-planning-group dd {
+  margin: 0;
+}
+
+.assessment-context {
+  color: var(--core-muted, #52665e);
+}
+
+.assessment-notes p {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
