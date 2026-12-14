@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import App from "../../App";
 import type { Session } from "./authApi";
+
+vi.mock("../gis/MapCanvas", () => ({
+  hasConfiguredBasemap: () => false,
+  MapCanvas: () => <div aria-label="Bản đồ thẩm định" />,
+}));
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -17,6 +22,8 @@ function server(initial: Session | null, afterLogin = user, postStatus = 204) {
     }
     if (url === "/api/auth/csrf") return Response.json({ token: "unit-test" });
     if (url === "/api/health") return Response.json({ backend: "UP", database: "UP", postgis: "UP" });
+    if (url === "/api/maps") return Response.json([]);
+    if (url === "/api/map-library") return Response.json({ scans: [], sources: [] });
     if (url.startsWith("/api/appraisal/cases?")) return Response.json({ items: [], nextCursor: null });
     expect(options.method).toBe("POST");
     expect(new Headers(options.headers).get("X-CSRF-TOKEN")).toBe("unit-test");
@@ -42,7 +49,12 @@ it.each([admin, user])("opens the confirmed $role session", async session => {
   render(<App />);
   await login();
   if (session.role === "APPRAISAL_SPECIALIST") {
-    await screen.findByRole("heading", { name: "Hồ sơ thẩm định" });
+    const intro = await screen.findByRole("region", { name: "Khởi động HLAS" });
+    fireEvent.click(within(intro).getByRole("button", { name: "Bỏ qua giới thiệu" }));
+    await screen.findByRole("heading", { name: "Không gian thẩm định địa chính" });
+    fireEvent.click(screen.getByRole("button", { name: "Mở bản đồ địa chính" }));
+    expect(screen.getByRole("navigation", { name: "Tác vụ thẩm định chính" })).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Tài khoản"));
   }
   await screen.findByRole("button", { name: "Đăng xuất" });
   expect(Boolean(screen.queryByText("Cấp tài khoản"))).toBe(session.role === "ADMIN");

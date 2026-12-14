@@ -62,6 +62,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
@@ -75,7 +76,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(ExtractionController.class)
-@Import({SecurityConfiguration.class, ExtractionService.class, LabelledFieldExtraction.class, TesseractOcr.class,
+@Import({SecurityConfiguration.class, ExtractionService.class, ExtractionWorkerProcess.class, TesseractOcr.class,
         ExtractionEndpointTest.CsrfEndpoint.class})
 class ExtractionEndpointTest {
     private static final UUID CASE_ID = UUID.fromString("089d0040-6000-4000-8000-000000000001");
@@ -106,7 +107,9 @@ class ExtractionEndpointTest {
                 .andExpect(jsonPath("$.fields[0].candidates[0].page").value(2))
                 .andExpect(jsonPath("$.fields[0].candidates[0].evidence.excerpt").value("Số tờ bản đồ: 08"))
                 .andExpect(jsonPath("$.fields[0].candidates[0].evidence.locator.page").value(2))
-                .andExpect(jsonPath("$.fields[0].candidates[0].evidence.locator.bbox").doesNotExist())
+                .andExpect(jsonPath("$.fields[0].candidates[0].evidence.locator.bbox.length()").value(4))
+                .andExpect(jsonPath("$.fields[0].candidates[0].evidence.locator.bbox[0]")
+                        .value(org.hamcrest.Matchers.greaterThan(0.15)))
                 .andExpect(jsonPath("$.fields[1].candidates[0].originalValue").value("125"))
                 .andExpect(jsonPath("$.fields[2].candidates[0].normalizedValue").value("NGUYEN VAN MAU"))
                 .andExpect(jsonPath("$.fields[3].candidates[0].originalValue").value("Đất ở"))
@@ -182,12 +185,12 @@ class ExtractionEndpointTest {
             useDocument(MediaType.APPLICATION_PDF, pdfBytes(pdf));
         }
         doAnswer(invocation -> {
-            BufferedImage image = invocation.getArgument(0);
+            BufferedImage image = ImageIO.read(new java.io.ByteArrayInputStream(invocation.getArgument(0)));
             assertEquals(Color.WHITE.getRGB(), image.getRGB(image.getWidth() / 2, image.getHeight() / 2));
             return List.of();
-        }).when(ocr).read(any());
+        }).when(ocr).readPng(any(), anyInt(), anyInt());
         run(REQUEST).andExpect(status().isOk()).andExpect(jsonPath("$.fields[0].status").value("UNDETERMINED"));
-        verify(ocr).read(any());
+        verify(ocr).readPng(any(), anyInt(), anyInt());
     }
 
     @Test
@@ -224,16 +227,16 @@ class ExtractionEndpointTest {
     }
 
     @Test
-    void reportsMissingOcrConfigurationAsProcessingError() {
+    void reportsMissingOcrConfigurationAsProcessingError() throws Exception {
         var unavailable = new TesseractOcr("", "");
-        var error = assertThrows(ExtractionException.class, () -> unavailable.read(syntheticImage()));
+        var error = assertThrows(ExtractionException.class, () -> unavailable.readPng(png(syntheticImage()), 560, 195));
         assertEquals(Failure.OCR_UNAVAILABLE, error.failure);
     }
 
     @Test
     void returnsOcrFailureAndTimeoutInsteadOfEmptyResults() throws Exception {
         useDocument(MediaType.IMAGE_PNG, png(syntheticImage()));
-        doThrow(Failure.OCR_FAILED.exception(), Failure.OCR_TIMEOUT.exception()).when(ocr).read(any());
+        doThrow(Failure.OCR_FAILED.exception(), Failure.OCR_TIMEOUT.exception()).when(ocr).readPng(any(), anyInt(), anyInt());
         run(REQUEST).andExpect(status().isBadGateway())
                 .andExpect(jsonPath("$.code").value("OCR_FAILED")).andExpect(jsonPath("$.fields").doesNotExist());
         run(REQUEST).andExpect(status().isGatewayTimeout())
@@ -306,10 +309,10 @@ class ExtractionEndpointTest {
 
     @Test
     @EnabledIfEnvironmentVariable(named = "HLAS_TESSERACT_PATH", matches = ".+")
-    void honorsTheDeadlineWhenStartingARealOcrProcess() {
+    void honorsTheDeadlineWhenStartingARealOcrProcess() throws Exception {
         var timed = new TesseractOcr(System.getenv("HLAS_TESSERACT_PATH"),
                 System.getenv().getOrDefault("HLAS_TESSDATA_DIR", ""), Duration.ZERO);
-        var error = assertThrows(ExtractionException.class, () -> timed.read(syntheticImage()));
+        var error = assertThrows(ExtractionException.class, () -> timed.readPng(png(syntheticImage()), 560, 195));
         assertEquals(Failure.OCR_TIMEOUT, error.failure);
     }
 

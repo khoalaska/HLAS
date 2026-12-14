@@ -52,6 +52,19 @@ class EvidenceDocumentService {
         this.storage = storage;
     }
 
+    List<DocumentRepository.BaseOriginal> unverifiedOriginals(String group) {
+        if (!Set.of("CADASTRAL_1997", "CADASTRAL_2014", "GENERAL_PLANNING",
+                "ZONING_PLANNING", "LAND_USE_PLANNING").contains(group)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+        return documents.unverifiedOriginals(group);
+    }
+
+    ResponseEntity<Resource> unverifiedOriginal(UUID id) {
+        var original = documents.unverifiedOriginal(id);
+        return storage.content(original.storageKey(), original.filename(), original.mediaType(), false);
+    }
+
     Evidence describe(UUID linkId) {
         return documents.findEvidence(linkId).evidence();
     }

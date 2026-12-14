@@ -1,16 +1,23 @@
 package com.hlas.document;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.hlas.ai.TemporaryAppraisalSessionService.PendingPdf;
 import com.hlas.document.DocumentDtos.CaseDocument;
 import com.hlas.document.DocumentDtos.Evidence;
 import com.hlas.document.DocumentDtos.Region;
@@ -20,7 +27,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @Repository
-class DocumentRepository {
+public class DocumentRepository {
     private static final String CASE_DOCUMENT_SELECT = """
             SELECT document.id, document.provider, document.created_at, source.id AS source_file_id,
                    source.original_name, source.storage_key, source.mime_type, source.size_bytes,
@@ -28,11 +35,13 @@ class DocumentRepository {
             FROM hlas.case_documents document
             JOIN hlas.appraisal_cases appraisal ON appraisal.id = document.case_id
             JOIN hlas.source_files source ON source.id = document.source_file_id
-            WHERE appraisal.id = ? AND appraisal.owner_id = ?
+            WHERE appraisal.id = ? AND appraisal.owner_id = ? AND appraisal.archived_at IS NULL
               AND source.scope_type = 'CASE' AND source.file_kind = 'ORIGINAL'
               AND source.document_status <> 'REVOKED'
             """;
 
+    @Value("${hlas.document.storage-root:}")
+    private String configuredRoot;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
 
@@ -41,9 +50,9 @@ class DocumentRepository {
         this.json = json;
     }
 
-    void requireCase(UUID caseId, UUID ownerId) {
+    public void requireCase(UUID caseId, UUID ownerId) {
         boolean owned = Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM hlas.appraisal_cases WHERE id = ? AND owner_id = ?)
+                SELECT EXISTS (SELECT 1 FROM hlas.appraisal_cases WHERE id = ? AND owner_id = ? AND archived_at IS NULL)
                 """, Boolean.class, caseId, ownerId));
         if (!owned) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
@@ -53,7 +62,7 @@ class DocumentRepository {
     long lockEditableCase(UUID caseId, UUID ownerId) {
         return jdbc.query("""
                 SELECT status, revision FROM hlas.appraisal_cases
-                WHERE id = ? AND owner_id = ?
+                WHERE id = ? AND owner_id = ? AND archived_at IS NULL
                 FOR UPDATE
                 """, (row, index) -> {
                     if ("COMPLETED".equals(row.getString("status"))) {
@@ -100,6 +109,92 @@ class DocumentRepository {
                 row.getObject("created_at", OffsetDateTime.class)), caseId, sourceId, provider, actorId);
     }
 
+    public void lockForPdfImport(UUID caseId, UUID owner, long revision) {
+        if (lockEditableCase(caseId, owner) != revision) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Hồ sơ đã thay đổi.");
+        }
+    }
+
+    public ArchivedPdf archivePdf(UUID caseId, UUID owner, PendingPdf pdf) {
+        String byHash = CASE_DOCUMENT_SELECT + " AND source.sha256 = ? ORDER BY document.created_at, document.id LIMIT 1";
+        var existing = jdbc.query(byHash, (row, index) -> mapCaseDocument(row), caseId, owner, pdf.sha256());
+        if (!existing.isEmpty()) {
+            SavedDocument reusable = existing.getFirst();
+            return new ArchivedPdf(reusable.document().id(), reusable.sourceId());
+        }
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Archiving requires a transaction");
+        }
+        Path root = approvedStorageRoot();
+        Path copy = null;
+        String key = UUID.randomUUID() + ".pdf";
+        try {
+            copy = Files.createTempFile(root, ".hlas-archive-", ".tmp");
+            Files.copy(pdf.path(), copy, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            try (var staged = new StagedUpload(copy, root.resolve(key), key, pdf.name(),
+                    DocumentStorage.PDF, pdf.size(), pdf.sha256(), pdf.pageCount())) {
+                CaseDocument document = insertDocument(caseId, owner, "PDF hồ sơ", "Chuyên viên tải lên", staged);
+                SavedDocument stored = findDocument(caseId, document.id(), owner);
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        if (status == STATUS_ROLLED_BACK) staged.discardPromoted();
+                    }
+                });
+                staged.promote();
+                return new ArchivedPdf(stored.document().id(), stored.sourceId());
+            }
+        } catch (IOException failure) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Không lưu được PDF vào kho hồ sơ.");
+        } finally {
+            if (copy != null) removeArchiveCopy(copy);
+        }
+    }
+
+    public UUID archivePdfRegion(ArchivedPdf document, UUID owner, JsonNode locator, String method) {
+        String location = json.writeValueAsString(locator);
+        var existing = jdbc.query("""
+                SELECT id FROM hlas.source_regions
+                WHERE source_file_id = ? AND locator_type = 'PDF_REGION' AND locator = CAST(? AS jsonb)
+                ORDER BY created_at, id LIMIT 1
+                """, (row, index) -> row.getObject("id", UUID.class), document.sourceId(), location);
+        if (!existing.isEmpty()) return existing.getFirst();
+        return jdbc.queryForObject("""
+                INSERT INTO hlas.source_regions (source_file_id, locator_type, locator, extraction_method, created_by)
+                VALUES (?, 'PDF_REGION', CAST(? AS jsonb), ?, ?) RETURNING id
+                """, UUID.class, document.sourceId(), location, "OCR".equals(method) ? "OCR" : "PARSER", owner);
+    }
+
+    private Path approvedStorageRoot() {
+        try {
+            Path path = Path.of(configuredRoot);
+            if (!path.isAbsolute()) throw new IOException();
+            Path normalized = path.normalize();
+            Path root = normalized.toRealPath();
+            Path application = Path.of("").toAbsolutePath().toRealPath();
+            if (!root.equals(normalized) || !Files.isDirectory(root) || root.equals(root.getRoot())
+                    || root.startsWith(application) || application.startsWith(root)) throw new IOException();
+            for (Path ancestor = root; ancestor != null; ancestor = ancestor.getParent()) {
+                if (Files.exists(ancestor.resolve(".git"), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IOException();
+                }
+            }
+            return root;
+        } catch (IOException | java.nio.file.InvalidPathException failure) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Kho hồ sơ chưa được cấu hình.");
+        }
+    }
+
+    private static void removeArchiveCopy(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException failure) {
+            org.slf4j.LoggerFactory.getLogger(DocumentRepository.class).warn("Chưa xóa được bản sao PDF đang chờ lưu.");
+        }
+    }
+
+    public record ArchivedPdf(UUID documentId, UUID sourceId) {}
+
     List<Region> regions(UUID sourceId) {
         return jdbc.query("""
                 SELECT id, locator_type, locator
@@ -122,6 +217,42 @@ class DocumentRepository {
                 VALUES (?, ?, ?, ?)
                 """, caseId, actorId, event, revision);
     }
+
+    List<BaseOriginal> unverifiedOriginals(String group) {
+        return jdbc.query("""
+                SELECT DISTINCT file.id, file.original_name, file.mime_type, file.size_bytes
+                FROM hlas.source_files file
+                JOIN hlas.dataset_sources source ON source.source_file_id = file.id
+                JOIN hlas.dataset_versions version ON version.id = source.dataset_version_id
+                JOIN hlas.datasets dataset ON dataset.id = version.dataset_id
+                WHERE dataset.code = ? AND version.status = 'DRAFT' AND source.source_role = 'ORIGINAL'
+                  AND file.file_kind = 'ORIGINAL' AND file.scope_type = 'BASE'
+                  AND file.document_status <> 'REVOKED'
+                ORDER BY file.original_name, file.id LIMIT 100
+                """, (row, index) -> new BaseOriginal(row.getObject("id", UUID.class),
+                row.getString("original_name"), row.getString("mime_type"), row.getLong("size_bytes")), group);
+    }
+
+    ResponseOriginal unverifiedOriginal(UUID id) {
+        return jdbc.query("""
+                SELECT file.storage_key, file.original_name, file.mime_type
+                FROM hlas.source_files file
+                WHERE file.id = ? AND file.file_kind = 'ORIGINAL' AND file.scope_type = 'BASE'
+                  AND file.document_status <> 'REVOKED' AND EXISTS (
+                    SELECT 1 FROM hlas.dataset_sources source
+                    JOIN hlas.dataset_versions version ON version.id = source.dataset_version_id
+                    JOIN hlas.datasets dataset ON dataset.id = version.dataset_id
+                    WHERE source.source_file_id = file.id AND source.source_role = 'ORIGINAL'
+                      AND version.status = 'DRAFT' AND dataset.code IN (
+                         'CADASTRAL_1997', 'CADASTRAL_2014', 'GENERAL_PLANNING', 'ZONING_PLANNING', 'LAND_USE_PLANNING')
+                  )
+                """, (row, index) -> new ResponseOriginal(row.getString("storage_key"),
+                row.getString("original_name"), row.getString("mime_type")), id).stream().findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    record BaseOriginal(UUID id, String filename, String mediaType, long sizeBytes) {}
+    record ResponseOriginal(String storageKey, String filename, String mediaType) {}
 
     SavedEvidence findEvidence(UUID linkId) {
         return jdbc.query("""

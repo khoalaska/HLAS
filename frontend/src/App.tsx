@@ -1,3 +1,6 @@
+import "@fontsource/be-vietnam-pro/400.css";
+import "@fontsource/be-vietnam-pro/600.css";
+import "@fontsource/be-vietnam-pro/700.css";
 import { HealthStatus } from "./features/health/HealthStatus";
 import { AppraisalWorkspace } from "./features/appraisal/AppraisalWorkspace";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -5,7 +8,7 @@ import { AuthError, getSession, submitAuth, type Session } from "./features/auth
 import { ChangePasswordForm } from "./features/auth/ChangePasswordForm";
 import { CreateAccountForm } from "./features/auth/CreateAccountForm";
 import { LoginForm } from "./features/auth/LoginForm";
-import loginCrest from "./assets/login-crest.webp";
+import { AtlasIcon } from "./features/appraisal/AtlasIcons";
 import "./features/auth/auth.css";
 
 export default function App() {
@@ -115,11 +118,9 @@ function Workspace({ previewEnabled }: { previewEnabled: boolean }) {
           <span className="login-survey-map" />
         </div>
         <section className="login-card" aria-labelledby="login-title">
-          <div className="login-crest">
-            <img src={loginCrest} alt="Quốc huy Việt Nam" width={125} height={140} />
-          </div>
+          <div className="rebuild-login-mark" aria-hidden="true"><AtlasIcon name="logo" /></div>
           <header className="login-heading">
-            <p className="login-agency">ỦY BAN NHÂN DÂN PHƯỜNG HÀ AN THÀNH PHỐ QUẢNG NINH</p>
+            <p className="login-agency">HLAS</p>
             <h1 id="login-title">Hệ thống hỗ trợ thẩm định địa chính</h1>
           </header>
           <div className="login-content">
@@ -135,7 +136,7 @@ function Workspace({ previewEnabled }: { previewEnabled: boolean }) {
   }
 
   if (session.role === "APPRAISAL_SPECIALIST" && !session.mustChangePassword) {
-    return <AppraisalWorkspace busy={busy} notice={notice}
+    return <AppraisalWorkspace busy={busy} notice={notice} showWelcome
       onLogout={() => void submit("logout", {})} onSessionExpired={expireSession} />;
   }
 

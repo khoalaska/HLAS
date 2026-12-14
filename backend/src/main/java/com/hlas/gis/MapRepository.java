@@ -258,6 +258,46 @@ class MapRepository {
                 version.id(), cursor, cursor, limit);
     }
 
+    List<FeatureRow> nativeParcels(VersionRow version, Bounds bounds, UUID cursor, int limit, String cadSha256) {
+        // Chỉ phủ vector lên đúng bản CAD đã dùng để dựng ranh trong hệ tọa độ nguồn.
+        return jdbc.query("""
+                WITH viewport AS (SELECT public.ST_MakeEnvelope(?, ?, ?, ?, ?) AS geometry)
+                SELECT feature.id, sheet.sheet_number, feature.parcel_number,
+                       public.ST_AsGeoJSON(public.ST_ForcePolygonCCW(feature.geometry), 9, 0) AS geometry
+                FROM hlas.parcel_versions feature
+                JOIN hlas.dataset_versions version ON version.id = feature.dataset_version_id
+                JOIN hlas.map_sheets sheet ON sheet.id = feature.map_sheet_id AND sheet.dataset_version_id = version.id
+                JOIN hlas.source_regions region ON region.id = feature.source_region_id
+                JOIN hlas.source_files file ON file.id = region.source_file_id
+                CROSS JOIN viewport
+                WHERE version.id = ? AND version.status = 'PUBLISHED' AND feature.geometry_status = 'VERIFIED'
+                  AND region.locator_type = 'CAD_ENTITY' AND file.sha256 = ?
+                  AND version.quality_metadata #>> '{data01_crs_review,cad_sha256}' = file.sha256
+                  AND (CAST(? AS uuid) IS NULL OR feature.id > CAST(? AS uuid))
+                  AND (%s) AND feature.geometry && viewport.geometry
+                  AND public.ST_Intersects(feature.geometry, viewport.geometry)
+                ORDER BY feature.id LIMIT ?
+                """.formatted(ACTIVE_GEOMETRY_SOURCE),
+                (row, index) -> new FeatureRow(row.getObject("id", UUID.class), row.getString("sheet_number"),
+                        row.getString("parcel_number"), null, null, null, row.getString("geometry")),
+                bounds.west(), bounds.south(), bounds.east(), bounds.north(), version.srid(),
+                version.id(), cadSha256, cursor, cursor, limit);
+    }
+
+    Optional<BoundaryRow> cadBoundary(UUID versionId, UUID parcelId) {
+        return jdbc.query("""
+                SELECT file.original_name, region.locator::text
+                FROM hlas.parcel_versions feature
+                JOIN hlas.source_regions region ON region.id = feature.source_region_id
+                JOIN hlas.source_files file ON file.id = region.source_file_id
+                WHERE feature.dataset_version_id = ? AND feature.id = ?
+                  AND feature.geometry_status = 'VERIFIED' AND region.locator_type = 'CAD_ENTITY'
+                  AND (%s)
+                """.formatted(ACTIVE_GEOMETRY_SOURCE),
+                (row, index) -> new BoundaryRow(row.getString(1), row.getString(2)),
+                versionId, parcelId).stream().findFirst();
+    }
+
     List<AttributeRow> attributes(UUID versionId, UUID parcelId) {
         return jdbc.query("""
                 SELECT verified.id, definition.code, definition.display_name, definition.unit, verified.value::text AS value,
@@ -295,6 +335,16 @@ class MapRepository {
                 row.getString("assertion_type"), row.getObject("valid_from", LocalDate.class),
                 row.getObject("valid_to", LocalDate.class), row.getBoolean("was_verified"), row.getString("evidence")),
                 versionId, parcelId);
+    }
+
+    BigDecimal approvedGeometryArea(UUID version, String sourceEwkt) {
+        return jdbc.queryForObject("""
+                WITH input AS (SELECT public.ST_GeomFromEWKT(?) AS geom)
+                SELECT CASE WHEN hlas.parcel_area_rejection_reason(v.srid, v.area_calculation_approved,
+                                    v.quality_metadata, v.srid, input.geom, public.ST_Area(input.geom)::numeric) IS NULL
+                            THEN public.ST_Area(input.geom)::numeric END
+                FROM hlas.dataset_versions v CROSS JOIN input WHERE v.id = ?
+                """, BigDecimal.class, sourceEwkt, version);
     }
 
     GeometryRow validateGeometry(String polygon, int srid) {
@@ -356,6 +406,8 @@ class MapRepository {
 
     record AttributeRow(UUID id, String code, String label, String unit, String value, String assertionType,
                         LocalDate validFrom, LocalDate validTo, boolean wasVerified, String evidence) {}
+
+    record BoundaryRow(String originalName, String locator) {}
 
     record GeometryRow(boolean valid, String geometry) {}
 }

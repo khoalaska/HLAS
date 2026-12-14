@@ -3,6 +3,11 @@ import type { Bbox } from "../document/documentApi";
 
 export type ExtractionField = "SHEET_NUMBER" | "PARCEL_NUMBER" | "LAND_USER" | "LAND_TYPE" | "DECLARED_AREA_M2";
 
+export type IntakeExtractionField = "APPLICANT_NAME" | "APPLICANT_ADDRESS" | "SHARED_USER" | "PARCEL_ADDRESS"
+  | "LAND_ORIGIN" | "FIRST_USE" | "LAND_HISTORY" | "DWELLING" | "STRUCTURES"
+  | "BUILDING_AREA_M2" | "FLOORS" | "PROPERTY_DETAILS";
+export type WorkingField = ExtractionField | IntakeExtractionField;
+
 export type ExtractionEvidence = {
   method: "PDF_TEXT" | "OCR";
   excerpt: string;
@@ -29,6 +34,85 @@ export interface ExtractionResult {
   }[];
 }
 
+export interface WorkingPdfBatch extends Omit<ExtractionResult, "fields"> {
+  fields: (Omit<ExtractionResult["fields"][number], "field"> & { field: WorkingField })[];
+  pageReadings?: { page: number; category: string; method: "PDF_TEXT" | "OCR" }[];
+  pageCount: number;
+  coordinateTables: {
+    page: number;
+    points: [string, string][];
+    crsText: string | null;
+    expectedPointCount?: number | null;
+    rows?: { ordinal: number; xRaw: string; yRaw: string; edgeRaw: string | null; bbox: Bbox | null }[];
+    evidence: ExtractionEvidence;
+  }[];
+}
+
+export interface WorkingPdf {
+  id: string;
+  name: string;
+  sizeBytes?: number;
+  pageCount: number;
+  completedPages: number;
+  sourceRevision?: number;
+  batches: WorkingPdfBatch[];
+}
+
+export interface WorkingSession {
+  id: string;
+  revision: number;
+  expiresAt: string;
+  documents: WorkingPdf[];
+}
+
+export interface WorkingReview {
+  documentId: string;
+  batch: number;
+  item: number;
+  field: WorkingField | "COORDINATES";
+  value: string;
+  intakeYear?: 1997 | 2014;
+  intakeRow?: number;
+  sourceRevision?: number;
+}
+
+const workingSessionsPath = "/api/appraisal/working-sessions";
+
+export async function createWorkingSession(signal: AbortSignal, caseId?: string): Promise<WorkingSession> {
+  const path = caseId ? workingSessionsPath + "?caseId=" + encodeURIComponent(caseId) : workingSessionsPath;
+  const response = await requestCore(path, { method: "POST", signal });
+  return response.json();
+}
+
+export async function uploadWorkingPdf(session: WorkingSession, file: File, signal: AbortSignal):
+Promise<{ session: WorkingSession; documentId: string; duplicate: boolean }> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("revision", String(session.revision));
+  const response = await requestCore(workingSessionsPath + "/" + session.id + "/documents", {
+    method: "POST", body: form, signal,
+  });
+  return response.json();
+}
+
+export function workingPdfPath(sessionId: string, documentId: string) {
+  return workingSessionsPath + "/" + sessionId + "/documents/" + documentId;
+}
+
+export async function extractWorkingBatch(session: WorkingSession, documentId: string, signal: AbortSignal):
+Promise<WorkingSession> {
+  const response = await requestCore(workingPdfPath(session.id, documentId) + "/next-batch?revision=" + session.revision,
+    { method: "POST", signal });
+  return response.json();
+}
+
+export async function removeWorkingPdf(session: WorkingSession, documentId: string, signal: AbortSignal):
+Promise<WorkingSession> {
+  const response = await requestCore(workingPdfPath(session.id, documentId) + "?revision=" + session.revision,
+    { method: "DELETE", signal });
+  return response.json();
+}
+
 const extractionErrors: Record<number, string> = {
   400: "Chọn từ 1 đến 4 trang hợp lệ và không trùng nhau.",
   413: "Tài liệu vượt giới hạn xử lý.",
@@ -36,7 +120,7 @@ const extractionErrors: Record<number, string> = {
   429: "Hệ thống đang xử lý tài liệu khác. Vui lòng thử lại.",
   502: "Tesseract không đọc được trang đã chọn.",
   503: "Tesseract hoặc bộ chữ tiếng Việt chưa được cấu hình.",
-  504: "OCR vượt quá thời gian xử lý. Hãy thử với ít trang hơn.",
+  504: "Xử lý tài liệu vượt quá thời gian cho phép. Hãy thử với ít trang hơn.",
 };
 
 export function extractionError(error: unknown) {

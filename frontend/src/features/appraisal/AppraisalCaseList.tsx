@@ -1,39 +1,43 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { isExpiredSession, requestError } from "../../coreApi";
-import { caseStatusLabel, listCases, type CaseSummary } from "./appraisalApi";
+import { archiveCase, caseStatusLabel, emptyCaseFilters, listCases, type CaseFilters, type CaseSummary } from "./appraisalApi";
+import { AtlasIcon } from "./AtlasIcons";
 
 interface Props {
   onOpen: (id: string) => void;
   onCreate: () => void;
+  onBack: () => void;
+  onArchived: (id: string) => void;
   onSessionExpired: () => void;
 }
 
-function dateLabel(value: string) {
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return "—";
-  return new Intl.DateTimeFormat("vi-VN", { dateStyle: "short" }).format(parsed);
-}
+const dateFormat = new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "short" });
+const stepLabels = { FIELD_REVIEW: "Xác nhận thông tin", COORDINATE_REVIEW: "Xác định ranh", WORKSPACE: "Thẩm định" };
 
-export function AppraisalCaseList({ onOpen, onCreate, onSessionExpired }: Props) {
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState("");
-  const [criteria, setCriteria] = useState({ query: "", status: "" });
+export function AppraisalCaseList({ onOpen, onCreate, onBack, onArchived, onSessionExpired }: Props) {
+  const [filters, setFilters] = useState<CaseFilters>(emptyCaseFilters);
+  const [criteria, setCriteria] = useState<CaseFilters>(emptyCaseFilters);
+  const [rows, setRows] = useState<CaseSummary[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
-  const [cases, setCases] = useState<CaseSummary[]>([]);
-  const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [selected, setSelected] = useState<CaseSummary | null>(null);
+  const [archiving, setArchiving] = useState(false);
   const request = useRef<AbortController | null>(null);
+  const removal = useRef<AbortController | null>(null);
+  const confirmDialog = useRef<HTMLDialogElement | null>(null);
 
   useEffect(() => {
     const abort = new AbortController();
     request.current = abort;
-    setCases([]);
+    setRows([]);
     setCursor(null);
     setLoading(true);
     setError("");
-    void listCases(criteria.query, criteria.status, null, abort.signal).then(page => {
+    void listCases(criteria, null, abort.signal).then(page => {
       if (abort.signal.aborted) return;
-      setCases(page.items);
+      setRows(page.items);
       setCursor(page.nextCursor);
     }).catch((failure: unknown) => {
       if (abort.signal.aborted) return;
@@ -43,9 +47,20 @@ export function AppraisalCaseList({ onOpen, onCreate, onSessionExpired }: Props)
     return () => request.current?.abort();
   }, [criteria, onSessionExpired]);
 
+  useEffect(() => () => removal.current?.abort(), []);
+
+  useEffect(() => {
+    if (selected && confirmDialog.current && !confirmDialog.current.open) confirmDialog.current.showModal();
+  }, [selected]);
+
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setCriteria({ query: query.trim(), status });
+    if (filters.updatedFrom && filters.updatedThrough && filters.updatedFrom > filters.updatedThrough) {
+      setError("Ngày kết thúc phải từ ngày bắt đầu trở đi.");
+      return;
+    }
+    setMessage("");
+    setCriteria({ ...filters, query: filters.query.trim() });
   }
 
   async function loadMore() {
@@ -55,59 +70,98 @@ export function AppraisalCaseList({ onOpen, onCreate, onSessionExpired }: Props)
     setLoading(true);
     setError("");
     try {
-      const page = await listCases(criteria.query, criteria.status, cursor, abort.signal);
+      const page = await listCases(criteria, cursor, abort.signal);
       if (!abort.signal.aborted) {
-        setCases(previous => [...previous, ...page.items]);
+        setRows(previous => [...previous, ...page.items]);
         setCursor(page.nextCursor);
       }
     } catch (failure) {
-      if (abort.signal.aborted) return;
-      if (isExpiredSession(failure)) onSessionExpired();
-      else setError(requestError(failure));
+      if (!abort.signal.aborted) {
+        if (isExpiredSession(failure)) onSessionExpired();
+        else setError(requestError(failure));
+      }
     } finally {
       if (!abort.signal.aborted) setLoading(false);
     }
   }
 
-  return (
-    <section className="core-list">
-      <div className="core-page-heading">
-        <h1>Hồ sơ thẩm định</h1>
-        <button type="button" className="core-primary" onClick={onCreate}>Tạo hồ sơ</button>
-      </div>
-      <form className="core-criteria" onSubmit={search}>
-        <label>Tìm hồ sơ<input value={query} placeholder="Mã, tên hoặc số thửa" maxLength={100} onChange={event => setQuery(event.currentTarget.value)} /></label>
-        <label>Trạng thái
-          <select value={status} onChange={event => setStatus(event.currentTarget.value)}>
-            <option value="">Tất cả</option>
-            <option value="DRAFT">{caseStatusLabel.DRAFT}</option>
-            <option value="IN_PROGRESS">{caseStatusLabel.IN_PROGRESS}</option>
-          </select>
-        </label>
+  async function remove() {
+    if (!selected || removal.current) return;
+    const abort = new AbortController();
+    removal.current = abort;
+    setArchiving(true);
+    setError("");
+    try {
+      await archiveCase(selected, abort.signal);
+      if (abort.signal.aborted) return;
+      onArchived(selected.id);
+      setMessage("Đã xóa hồ sơ " + selected.code + " khỏi danh sách.");
+      setCriteria(previous => ({ ...previous }));
+    } catch (failure) {
+      if (!abort.signal.aborted) {
+        if (isExpiredSession(failure)) onSessionExpired();
+        else setError(requestError(failure));
+      }
+    } finally {
+      if (!abort.signal.aborted) {
+        removal.current = null;
+        setArchiving(false);
+        confirmDialog.current?.close();
+        setSelected(null);
+      }
+    }
+  }
+
+  return <section className="case-library intake-scene" aria-labelledby="case-library-title">
+    <header className="case-library-bar">
+      <button className="intake-back" type="button" onClick={onBack}>Về bản đồ</button>
+      <span className="case-library-brand"><AtlasIcon name="logo" />HLAS</span>
+      <button type="button" className="core-primary" onClick={onCreate}>Tạo hồ sơ</button>
+    </header>
+    <div className="case-library-content">
+      <h1 id="case-library-title">Hồ sơ thẩm định</h1>
+      <form className="case-library-filters" onSubmit={search}>
+        <label>Tìm hồ sơ<input value={filters.query} placeholder="Mã hồ sơ, người đăng ký, số tờ hoặc số thửa"
+          maxLength={100} onChange={event => setFilters({ ...filters, query: event.currentTarget.value })} /></label>
+        <label>Trạng thái<select value={filters.status}
+          onChange={event => setFilters({ ...filters, status: event.currentTarget.value as CaseFilters["status"] })}>
+          <option value="">Tất cả</option><option value="DRAFT">Nháp</option><option value="IN_PROGRESS">Đang thẩm định</option>
+        </select></label>
+        <label>Từ ngày<input type="date" value={filters.updatedFrom} onChange={e => setFilters({ ...filters, updatedFrom: e.currentTarget.value })} /></label>
+        <label>Đến ngày<input type="date" value={filters.updatedThrough} onChange={e => setFilters({ ...filters, updatedThrough: e.currentTarget.value })} /></label>
         <button type="submit">Tìm kiếm</button>
       </form>
-      {error && <p className="core-error" role="status">{error}</p>}
+      {error && <p className="core-error" role="alert">{error}</p>}
+      {message && <p role="status">{message}</p>}
       {loading && <p role="status">Đang tải hồ sơ…</p>}
-      {!loading && !error && cases.length === 0 && <p>Chưa có hồ sơ phù hợp.</p>}
-      {cases.length > 0 && (
-        <div className="core-table-scroll">
-          <table className="core-table">
-            <thead><tr><th scope="col">Mã hồ sơ</th><th scope="col">Nội dung</th><th scope="col">Tờ / thửa</th><th scope="col">Trạng thái</th><th scope="col">Cập nhật</th></tr></thead>
-            <tbody>
-              {cases.map(item => (
-                <tr key={item.id}>
-                  <td className="core-code">{item.code}</td>
-                  <td><button className="core-text-button" type="button" onClick={() => onOpen(item.id)}>{item.title}</button></td>
-                  <td>{item.sheetNumber ?? "—"} / {item.parcelNumber ?? "—"}</td>
-                  <td><span className="core-chip">{caseStatusLabel[item.status]}</span></td>
-                  <td><time dateTime={item.updatedAt}>{dateLabel(item.updatedAt)}</time></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {!loading && !error && rows.length === 0 && <p className="case-library-empty">Chưa có hồ sơ phù hợp.</p>}
+      {!!rows.length && <div className="case-library-table">
+        <table className="core-table">
+          <thead><tr><th scope="col">Hồ sơ</th><th scope="col">Tờ / thửa</th><th scope="col">Trạng thái</th>
+            <th scope="col">Cập nhật</th><th scope="col"><span className="atlas-visually-hidden">Thao tác</span></th></tr></thead>
+          <tbody>{rows.map(item => <tr key={item.id}>
+            <td><span className="core-code">{item.code}</span><strong>{item.title}</strong>{item.applicantName && <small>{item.applicantName}</small>}</td>
+            <td>{[item.sheetNumber, item.parcelNumber].filter(Boolean).join(" / ") || "—"}</td>
+            <td><span className="core-chip" data-status={item.status}>{caseStatusLabel[item.status]}</span>
+              {item.resumeStep && <small>{stepLabels[item.resumeStep]}</small>}</td>
+            <td><time dateTime={item.updatedAt}>{dateFormat.format(new Date(item.updatedAt))}</time></td>
+            <td className="case-library-actions"><button type="button" onClick={() => onOpen(item.id)}>
+              {item.resumeStep && item.resumeStep !== "WORKSPACE" ? "Tiếp tục" : "Mở hồ sơ"}</button>
+              {item.status !== "COMPLETED" && <button type="button" aria-label={"Xóa hồ sơ " + item.code}
+                onClick={() => setSelected(item)}>Xóa</button>}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
       {cursor && <button type="button" disabled={loading} onClick={() => void loadMore()}>Xem thêm hồ sơ</button>}
-    </section>
-  );
+    </div>
+    <dialog ref={confirmDialog} className="case-library-confirm" aria-labelledby="case-delete-title" onCancel={event => {
+      if (archiving) event.preventDefault();
+      else setSelected(null);
+    }}>
+      {selected && <><h2 id="case-delete-title">Xóa hồ sơ {selected.code}?</h2>
+        <p>Tài liệu, chứng cứ và lịch sử được lưu lại.</p>
+        <div><button autoFocus type="button" disabled={archiving} onClick={() => { confirmDialog.current?.close(); setSelected(null); }}>Quay lại</button>
+          <button type="button" disabled={archiving} onClick={() => void remove()}>{archiving ? "Đang xóa…" : "Xóa hồ sơ"}</button></div></>}
+    </dialog>
+  </section>;
 }

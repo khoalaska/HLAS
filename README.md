@@ -26,12 +26,11 @@ Backend dùng Spring Boot 4.1.3, Spring Security, JDBC, JPA và Flyway. Frontend
 
 ## Clone repository
 
-Trong đợt INIT-04, sau khi nhánh review xuất hiện trên GitHub, dùng các lệnh sau. Khi nền tảng đã hợp nhất vào nhánh chung, chọn nhánh do nhóm thống nhất.
+Clone nhánh `main` để chạy bản bàn giao.
 
 ```powershell
-git clone https://github.com/khoalaska/HLAS.git
+git clone --branch main https://github.com/khoalaska/HLAS.git
 Set-Location HLAS
-git switch feature/project-foundation
 git status --short --branch
 ```
 
@@ -116,7 +115,7 @@ psql -X -W -h localhost -p 5432 -U hlas_user -d hlas_db
 SELECT current_database(), current_user, public.postgis_lib_version();
 ```
 
-Kết quả phải có tên database đã chọn, tài khoản `hlas_user` và phiên bản PostGIS. Flyway lưu lịch sử trong `hlas.flyway_schema_history` và áp dụng các migration chưa chạy, gồm V7 cho hồ sơ, đầu vào, tài liệu và nhật ký.
+Kết quả phải có tên database đã chọn, tài khoản `hlas_user` và phiên bản PostGIS. Flyway lưu lịch sử trong `hlas.flyway_schema_history`. Khi khởi động lần đầu với database mới, Flyway áp dụng V1–V13. Kiểm tra việc nâng cấp database có dữ liệu trên một bản thử nghiệm trước khi dùng bản mới.
 
 ## Cấu hình và chạy Backend
 
@@ -183,6 +182,14 @@ HTTP `200` với `backend`, `database`, `postgis` đều `UP` nghĩa là hệ th
 Đăng nhập bằng tài khoản chuyên viên đã đổi mật khẩu rồi tạo hoặc mở hồ sơ của mình. Có thể lưu nháp khi chưa có tọa độ hoặc tài liệu. Hồ sơ giữ ID phiên bản bản đồ và thửa đã chọn khi mở lại. Muốn đổi sang bản khác, chuyên viên chọn và lưu lại. SRS gắn việc hoàn tất hồ sơ với quy trình lập phiếu.
 
 Chọn hệ tọa độ đã xác minh theo nguồn trích đo trước khi nhập điểm. Nếu giấy ghi **X Bắc, Y Đông**, chọn đúng thứ tự này. Với dữ liệu GIS phẳng có thứ tự **Easting, Northing**, chọn **Đông, Bắc**. Với hệ địa lý, dùng **kinh độ, vĩ độ**. Hệ thống giữ các cặp điểm theo thứ tự gốc và trả geometry xem bản đồ theo kinh độ, vĩ độ.
+
+### Bản đồ và OCR trên máy mới
+
+Các bước chạy Backend và Frontend ở trên dùng được với database mới để kiểm tra đăng nhập và nhập hồ sơ thủ công. Cần cấu hình `HLAS_DOCUMENT_STORAGE_ROOT` để dùng tài liệu và tạo tài khoản chuyên viên bằng tài khoản quản trị.
+
+Bản đồ thật cần thư viện đã xử lý và kho PostGIS vector riêng do nhóm cấp. Chuẩn bị các tài nguyên ngoài Git, đặt `HLAS_MAP_LIBRARY_ROOT` trỏ đến thư viện có `catalogue.json` và `HLAS_VECTOR_ROOT` trỏ đến kho vector cục bộ. Nếu dùng bản quét hoặc chứng cứ địa chính, cấu hình `HLAS_SURVEY_ROOT` và `HLAS_SURVEY_ORIGINAL_ROOT` theo các thư mục được cấp quyền. `scripts/run_hlas_local.cmd --production` kiểm tra các tài nguyên này rồi chạy bản frontend đã build. Dùng quy trình hai terminal ở trên khi cần kiểm tra ứng dụng trên máy chưa có dữ liệu bản đồ.
+
+OCR trên trang scan cần Tesseract có dữ liệu tiếng Việt và tiếng Anh. Cấu hình `HLAS_TESSERACT_PATH` đến chương trình và `HLAS_TESSDATA_DIR` đến thư mục dữ liệu ngôn ngữ nếu dùng cài đặt cục bộ.
 
 ### Dữ liệu hiển thị bản đồ
 

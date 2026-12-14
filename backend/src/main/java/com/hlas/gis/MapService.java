@@ -24,6 +24,7 @@ import com.hlas.gis.MapDtos.AttributeState;
 import com.hlas.gis.MapDtos.Attributes;
 import com.hlas.gis.MapDtos.Availability;
 import com.hlas.gis.MapDtos.AxisOrder;
+import com.hlas.gis.MapDtos.CadBoundary;
 import com.hlas.gis.MapDtos.CrsKind;
 import com.hlas.gis.MapDtos.EvidenceRef;
 import com.hlas.gis.MapDtos.Feature;
@@ -126,16 +127,22 @@ public class MapService {
                 parcel.computedAreaM2(), parseJson(parcel.geometry()));
     }
 
-    Features features(UUID versionId, String bbox, UUID cursor) {
+    Features features(UUID versionId, String bbox, UUID cursor, String cadSha256) {
         VersionRow version = requireVersion(versionId);
-        Bounds bounds = parseBounds(bbox);
-        if (!version.hasAnalysisGeometry() || crsKind(version) == CrsKind.UNSUPPORTED) {
+        boolean nativeCad = cadSha256 != null;
+        if (nativeCad && (!"CADASTRAL_2014".equals(version.code()) || !cadSha256.matches("[a-f0-9]{64}"))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Nguồn bản đồ CAD không hợp lệ.");
+        }
+        Bounds bounds = parseBounds(bbox, nativeCad);
+        if (!version.hasAnalysisGeometry() || crsKind(version) == CrsKind.UNSUPPORTED
+                || nativeCad && crsKind(version) != CrsKind.PROJECTED) {
             return new Features("FeatureCollection", List.of(), null);
         }
 
         List<FeatureRow> rows;
         try {
-            rows = repository.features(version, bounds, cursor, FEATURE_LIMIT + 1);
+            rows = nativeCad ? repository.nativeParcels(version, bounds, cursor, FEATURE_LIMIT + 1, cadSha256)
+                    : repository.features(version, bounds, cursor, FEATURE_LIMIT + 1);
         } catch (DataAccessException exception) {
             if (isCoordinateTransformError(exception)) {
                 throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT,
@@ -169,7 +176,9 @@ public class MapService {
         requireCadastralVersion(versionId);
         var parcel = repository.attributeParcel(versionId, parcelId).orElseThrow(MapService::notFound);
         List<Attribute> attributes = repository.attributes(versionId, parcelId).stream().map(this::attribute).toList();
-        return new Attributes(parcel.computedAreaM2(), attributes);
+        CadBoundary boundary = repository.cadBoundary(versionId, parcelId)
+                .map(row -> new CadBoundary(row.originalName(), parseJson(row.locator()))).orElse(null);
+        return new Attributes(parcel.computedAreaM2(), attributes, boundary);
     }
 
     List<Scan> scans(UUID versionId) {
@@ -254,10 +263,11 @@ public class MapService {
             return invalid("COORDINATES_OUTSIDE_CRS");
         }
         String sourceEwkt = "SRID=" + request.srid() + ";" + sourcePolygon;
-        return new GeometryValidation(true, null, parseJson(result.geometry()), sourceEwkt);
+        return new GeometryValidation(true, null, parseJson(result.geometry()), sourceEwkt,
+                repository.approvedGeometryArea(version.id(), sourceEwkt));
     }
 
-    private static Bounds parseBounds(String bbox) {
+    private static Bounds parseBounds(String bbox, boolean nativeCad) {
         String[] fields = bbox.split(",", -1);
         if (fields.length != 4) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Khung nhìn cần bốn tọa độ.");
@@ -272,6 +282,16 @@ public class MapService {
             if (!Double.isFinite(values[index])) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tọa độ khung nhìn không hợp lệ.");
             }
+        }
+        if (nativeCad) {
+            if (java.util.Arrays.stream(values).anyMatch(value -> Math.abs(value) > 1e9)
+                    || values[0] >= values[2] || values[1] >= values[3]) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Khung nhìn CAD không hợp lệ.");
+            }
+            if (values[2] - values[0] > 2000 || values[3] - values[1] > 2000) {
+                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "Phóng to bản đồ để đọc thửa.");
+            }
+            return new Bounds(values[0], values[1], values[2], values[3]);
         }
         if (values[0] < -180 || values[2] > 180 || values[1] < -MAX_VIEWPORT_LATITUDE
                 || values[3] > MAX_VIEWPORT_LATITUDE || values[0] >= values[2] || values[1] >= values[3]) {
@@ -416,7 +436,7 @@ public class MapService {
     }
 
     private static GeometryValidation invalid(String reasonCode) {
-        return new GeometryValidation(false, reasonCode, null, null);
+        return new GeometryValidation(false, reasonCode, null, null, null);
     }
 
     private static ResponseStatusException notFound() {

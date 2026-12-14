@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Geometry } from "geojson";
 import { CoreApiError, isExpiredSession, requestError } from "../../coreApi";
+import { parseCoordinatePoints, projectedOrders, projectedOrderLabel } from "./coordinateInput";
 import {
-  findParcel, readAttributes, validateCoordinates, type AxisOrder, type CoordinateInput, type CoordinatePair,
+  findParcel, readAttributes, validateCoordinates, type CoordinateInput,
   type MapGroup, type MapVersion, type Parcel, type ParcelAttributes,
 } from "./mapApi";
 
@@ -15,6 +16,7 @@ export interface ParcelSelection {
 }
 
 interface Props {
+  mode?: "lookup" | "coordinates" | "detail";
   group: MapGroup | null;
   version: MapVersion | null;
   mapGroups: MapGroup[];
@@ -30,12 +32,6 @@ interface Props {
 }
 
 const stateLabels = { VERIFIED: "Đã xác minh", UNVERIFIED: "Chưa xác minh", NO_DATA: "Chưa có dữ liệu" };
-const axisLabels: Record<AxisOrder, string> = {
-  NORTH_EAST: "X Bắc, Y Đông (trích đo)",
-  EAST_NORTH: "Easting, Northing (GIS)",
-  LONGITUDE_LATITUDE: "Kinh độ, vĩ độ",
-};
-
 function formatAttribute(value: unknown) {
   if (value === null || value === undefined) return "—";
   if (typeof value === "boolean") return value ? "Có" : "Không";
@@ -55,6 +51,7 @@ export function ParcelPanel(props: Props) {
   const selectedId = props.selected?.id;
   const { onSessionExpired } = props;
   const canSearch = Boolean(props.version && props.group?.code.startsWith("CADASTRAL_"));
+  const showLookup = props.mode !== "coordinates";
 
   useEffect(() => {
     searchRequest.current?.abort();
@@ -109,7 +106,8 @@ export function ParcelPanel(props: Props) {
 
   return (
     <>
-      <form className="core-form" onSubmit={event => void search(event)}>
+      {showLookup && <>
+      {props.mode !== "detail" && <form className="core-form" onSubmit={event => void search(event)}>
         <fieldset className="core-fieldset" disabled={!canSearch || props.readOnly}>
           <legend>Tra cứu thửa</legend>
           <div className="core-fields-two">
@@ -118,8 +116,8 @@ export function ParcelPanel(props: Props) {
           </div>
           <button type="submit">Tìm thửa</button>
         </fieldset>
-      </form>
-      {!canSearch && <p className="core-muted">Chọn phiên bản địa chính để tìm theo số tờ và số thửa.</p>}
+      </form>}
+      {props.mode !== "detail" && !canSearch && <p className="core-muted">Chọn bản đồ địa chính để tìm theo số tờ và số thửa.</p>}
       {searchStatus && <p role="status">{searchStatus}</p>}
       {props.selected && (
         <section className="core-section">
@@ -127,6 +125,11 @@ export function ParcelPanel(props: Props) {
           {attributeStatus && <p role="status">{attributeStatus}</p>}
           {attributes?.computedAreaM2 !== null && attributes?.computedAreaM2 !== undefined &&
             <p>Diện tích tính từ polygon: <strong>{formatAttribute(attributes.computedAreaM2)} m²</strong></p>}
+          {attributes?.cadBoundary && <details>
+            <summary>Đường ranh CAD gốc</summary>
+            <p>{attributes.cadBoundary.originalName}</p>
+            <p>Handle: {attributes.cadBoundary.locator.entity_handles?.join(", ") || "Chưa có locator"}</p>
+          </details>}
           {attributes?.attributes.map((attribute, index) => (
             <article key={attribute.id ?? attribute.code + "-" + index} className="core-attribute">
               <p><strong>{attribute.label}</strong> <span className="core-chip" data-state={attribute.state}>{stateLabels[attribute.state]}</span></p>
@@ -142,26 +145,12 @@ export function ParcelPanel(props: Props) {
           ))}
         </section>
       )}
-      <CoordinatesEditor mapGroups={props.mapGroups} initial={props.coordinates} coordinateSource={props.coordinateSource}
+      </>}
+      {props.mode !== "lookup" && props.mode !== "detail" && <CoordinatesEditor mapGroups={props.mapGroups} initial={props.coordinates} coordinateSource={props.coordinateSource}
         readOnly={props.readOnly} onSourceClear={props.onClearCoordinateSource}
-        onUse={props.onCoordinates} onSessionExpired={onSessionExpired} />
+        onUse={props.onCoordinates} onSessionExpired={onSessionExpired} />}
     </>
   );
-}
-
-function parsePoints(text: string): CoordinatePair[] | null {
-  const rows = text.trim().split(/\r?\n/).filter(row => row.trim());
-  if (rows.length < 3 || rows.length > 2000) return null;
-  const points: CoordinatePair[] = [];
-  for (const row of rows) {
-    const fields = row.trim().split(/[;\s]+/);
-    if (fields.length !== 2 || fields.some(field => !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(field))) return null;
-    const first = Number(fields[0]);
-    const second = Number(fields[1]);
-    if (!Number.isFinite(first) || !Number.isFinite(second)) return null;
-    points.push([first, second]);
-  }
-  return points;
 }
 
 interface CoordinateProps {
@@ -174,18 +163,39 @@ interface CoordinateProps {
   onSessionExpired: () => void;
 }
 
+export function configuredCoordinateVersion(groups: MapGroup[], savedVersionId?: string) {
+  const group = groups.find(item => item.code === "CADASTRAL_2014");
+  const version = savedVersionId
+    ? groups.flatMap(item => item.publishedVersions).find(item => item.id === savedVersionId)
+    : group?.publishedVersions.find(item => item.id === group.defaultVersionId);
+  return version && version.srid !== null && version.crsKind !== "UNSUPPORTED" ? version : undefined;
+}
+
+export async function validateCoordinateOrders(input: CoordinateInput, geographic: boolean, signal: AbortSignal) {
+  const candidates: CoordinateInput[] = geographic ? [
+    { ...input, axisOrder: "LONGITUDE_LATITUDE" },
+    { ...input, axisOrder: "LONGITUDE_LATITUDE", points: input.points.map(([first, second]) => [second, first]) },
+  ] : projectedOrders.map(axisOrder => ({ ...input, axisOrder }));
+  const interpretations = [];
+  for (const [index, candidate] of candidates.entries()) {
+    const result = await validateCoordinates(candidate, signal);
+    if (result.valid && result.geometry) {
+      const label = geographic ? (index === 0 ? "Cột 1 là kinh độ" : "Cột 1 là vĩ độ")
+        : projectedOrderLabel[candidate.axisOrder as keyof typeof projectedOrderLabel];
+      interpretations.push({ input: candidate, geometry: result.geometry, label });
+    }
+  }
+  return interpretations;
+}
+
 function CoordinatesEditor({ mapGroups, initial, coordinateSource, onSourceClear, readOnly, onUse, onSessionExpired }: CoordinateProps) {
-  const [versionId, setVersionId] = useState(initial?.datasetVersionId ?? "");
-  const [axisOrder, setAxisOrder] = useState<AxisOrder | "">(initial?.axisOrder ?? "");
+  const version = configuredCoordinateVersion(mapGroups, initial?.datasetVersionId);
   const [raw, setRaw] = useState(initial?.points.map(point => point.join(" ")).join("\n") ?? "");
   const [status, setStatus] = useState("");
   const [checking, setChecking] = useState(false);
   const request = useRef<AbortController | null>(null);
-  const allowed = mapGroups.flatMap(group => group.publishedVersions
-    .filter(version => version.srid !== null && version.crsKind !== "UNSUPPORTED")
-    .map(version => ({ version, label: group.label })));
-  const version = allowed.find(entry => entry.version.id === versionId)?.version;
-  const axes: AxisOrder[] = version?.crsKind === "GEOGRAPHIC" ? ["LONGITUDE_LATITUDE"] : ["NORTH_EAST", "EAST_NORTH"];
+  const geographic = version?.crsKind === "GEOGRAPHIC";
+  const [options, setOptions] = useState<Awaited<ReturnType<typeof validateCoordinateOrders>>>([]);
 
   useEffect(() => () => request.current?.abort(), []);
 
@@ -193,44 +203,48 @@ function CoordinatesEditor({ mapGroups, initial, coordinateSource, onSourceClear
     // Không gắn kết quả cũ nếu đã chọn vùng tài liệu khác.
     request.current?.abort();
     setChecking(false);
-  }, [coordinateSource?.id]);
+    setOptions([]);
+  }, [coordinateSource?.id, version?.id]);
 
   function invalidate() {
     request.current?.abort();
     setStatus("");
+    setOptions([]);
     setChecking(false);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (checking || readOnly) return;
-    if (!version || version.srid === null || !axisOrder || !axes.includes(axisOrder)) {
-      setStatus("Hãy chọn CRS nguồn và thứ tự trục theo tài liệu.");
+    if (!version || version.srid === null) {
+      setStatus("Chưa có nguồn tọa độ đã xác minh phù hợp.");
       return;
     }
-    const points = parsePoints(raw);
-    if (!points) {
-      setStatus("Nhập từ 3 đến 2.000 dòng, mỗi dòng có đúng hai số. Dùng dấu chấm thập phân.");
+    let points: CoordinateInput["points"];
+    try {
+      points = parseCoordinatePoints(raw);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Danh sách tọa độ chưa hợp lệ.");
       return;
     }
     const input: CoordinateInput = {
-      datasetVersionId: version.id, srid: version.srid, axisOrder, points, sourceRegionId: coordinateSource?.id ?? null,
+      datasetVersionId: version.id, srid: version.srid, axisOrder: "EAST_NORTH", points, sourceRegionId: coordinateSource?.id ?? null,
     };
     const abort = new AbortController();
     request.current = abort;
     setChecking(true);
     setStatus("Đang kiểm tra polygon…");
     try {
-      const result = await validateCoordinates(input, abort.signal);
+      const matches = await validateCoordinateOrders(input, geographic, abort.signal);
       if (abort.signal.aborted) return;
-      if (result.valid && result.geometry) {
-        onUse(input, result.geometry);
-        setStatus("Polygon hợp lệ. Bấm Lưu hồ sơ để lưu tọa độ.");
+      if (matches.length === 1) {
+        onUse(matches[0].input, matches[0].geometry);
+        setStatus("Đã dựng thửa.");
+      } else if (matches.length > 1) {
+        setOptions(matches);
+        setStatus("Hai cách đọc đều hợp lệ. Xác nhận thứ tự theo tài liệu.");
       } else {
-        const reason = result.reasonCode;
-        setStatus(reason?.includes("CRS") || reason?.includes("SRID")
-          ? "CRS hoặc thứ tự trục chưa đủ điều kiện cho bộ tọa độ này."
-          : "Polygon chưa hợp lệ. Kiểm tra điểm trùng, thứ tự điểm và đường ranh tự cắt.");
+        setStatus("Tọa độ chưa tạo được ranh hợp lệ trong nguồn đã chọn.");
       }
     } catch (error) {
       if (abort.signal.aborted) return;
@@ -244,32 +258,18 @@ function CoordinatesEditor({ mapGroups, initial, coordinateSource, onSourceClear
   return (
     <form className="core-form core-section" onSubmit={event => void submit(event)}>
       <fieldset className="core-fieldset" disabled={readOnly}>
-        <legend>Tọa độ trích đo</legend>
-        <label>CRS theo tài liệu
-          <select value={versionId} onChange={event => { invalidate(); setVersionId(event.currentTarget.value); setAxisOrder(""); }}>
-            <option value="">Chọn CRS đã xác minh</option>
-            {initial && !allowed.some(entry => entry.version.id === initial.datasetVersionId) && (
-              <option value={initial.datasetVersionId}>CRS {initial.srid} · phiên bản đã lưu</option>
-            )}
-            {allowed.map(entry => <option key={entry.version.id} value={entry.version.id}>
-              {entry.label} · v{entry.version.versionNumber} · SRID {entry.version.srid} {entry.version.sourceCrs}
-            </option>)}
-          </select>
-        </label>
-        <label>Thứ tự hai cột
-          <select value={axisOrder} onChange={event => { invalidate(); setAxisOrder(event.currentTarget.value as AxisOrder | ""); }}>
-            <option value="">Chọn theo tài liệu</option>
-            {axes.map(axis => <option key={axis} value={axis}>{axisLabels[axis]}</option>)}
-            {axisOrder && !axes.includes(axisOrder) && <option value={axisOrder}>{axisLabels[axisOrder]}</option>}
-          </select>
-        </label>
+        {version ? <p className="atlas-coordinate-crs">CRS {version.sourceCrs ?? version.srid}</p>
+          : <p role="status">Chưa có CRS đã xác minh cho nguồn tọa độ.</p>}
         <label>Danh sách điểm góc
-          <textarea rows={5} value={raw} maxLength={100000} onChange={event => { invalidate(); setRaw(event.currentTarget.value); }} />
+          <textarea className="atlas-coordinate-input" rows={5} value={raw} maxLength={100000} onChange={event => { invalidate(); setRaw(event.currentTarget.value); }} />
         </label>
-        <p className="core-muted">Mỗi dòng một cặp số theo tài liệu. Bấm kiểm tra để dùng các điểm mới khi lưu hồ sơ.</p>
         {coordinateSource && <p>Nguồn: {coordinateSource.label} <button type="button" onClick={onSourceClear}>Bỏ chọn</button></p>}
         <div className="core-actions">
-          <button type="submit" disabled={checking || !version}>Kiểm tra và dùng tọa độ</button>
+          <button type="submit" disabled={checking || !version}>Dựng thửa</button>
+          {options.map(option => <button key={option.label} type="button" onClick={() => {
+            setOptions([]);
+            onUse(option.input, option.geometry);
+          }}>{option.label}</button>)}
           {initial && <button type="button" onClick={() => { invalidate(); setRaw(""); onUse(null, null); }}>Gỡ polygon nhập</button>}
         </div>
       </fieldset>

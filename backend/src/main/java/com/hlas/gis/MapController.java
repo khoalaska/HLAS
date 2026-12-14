@@ -53,9 +53,10 @@ class MapController {
 
     @GetMapping("/map-versions/{versionId}/features")
     Features features(@AuthenticationPrincipal Object principal, @PathVariable UUID versionId,
-                      @RequestParam String bbox, @RequestParam(required = false) UUID cursor) {
+                      @RequestParam String bbox, @RequestParam(required = false) UUID cursor,
+                      @RequestParam(required = false) String cadSha256) {
         auth.requireAppraisalSpecialist(principal);
-        return maps.features(versionId, bbox, cursor);
+        return maps.features(versionId, bbox, cursor, cadSha256);
     }
 
     @GetMapping("/map-versions/{versionId}/parcels/{parcelVersionId}/attributes")

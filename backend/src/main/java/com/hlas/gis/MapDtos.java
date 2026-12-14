@@ -49,7 +49,9 @@ public final class MapDtos {
 
     public record Feature(String type, UUID id, JsonNode geometry, Map<String, String> properties) {}
 
-    public record Attributes(BigDecimal computedAreaM2, List<Attribute> attributes) {}
+    public record Attributes(BigDecimal computedAreaM2, List<Attribute> attributes, CadBoundary cadBoundary) {}
+
+    public record CadBoundary(String originalName, JsonNode locator) {}
 
     public record Attribute(
             UUID id, String code, String label, String unit, AttributeState state, JsonNode value,
@@ -61,6 +63,6 @@ public final class MapDtos {
     public record GeometryRequest(UUID datasetVersionId, Integer srid, AxisOrder axisOrder, List<List<Double>> points) {}
 
     public record GeometryValidation(
-            boolean valid, String reasonCode, JsonNode geometry, @JsonIgnore String sourceEwkt
+            boolean valid, String reasonCode, JsonNode geometry, @JsonIgnore String sourceEwkt, BigDecimal areaM2
     ) {}
 }

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EvidenceViewer, locatorLabel, type EvidenceSelection } from "./EvidenceViewer";
+import { EvidenceViewer, evidencePageScale, locatorLabel, type EvidenceSelection } from "./EvidenceViewer";
 import { bboxIsValid, type Evidence } from "./documentApi";
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -36,6 +36,12 @@ afterEach(() => {
 });
 
 describe("EvidenceViewer", () => {
+  it("tính vừa trang, vừa chiều rộng và render theo tỷ lệ zoom", () => {
+    expect(evidencePageScale(800, 600, 600, 300, "page", 1)).toBe(.5);
+    expect(evidencePageScale(800, 600, 600, 300, "width", 1)).toBe(.75);
+    expect(evidencePageScale(800, 600, 600, 300, "width", 1.5)).toBe(1.125);
+    expect(evidencePageScale(0, 600, 600, 300, "page", 1)).toBe(1);
+  });
   it("chỉ đọc đúng sheet và dải ô bằng liên kết chứng cứ", async () => {
     fetchMock.mockResolvedValueOnce(Response.json(workbookEvidence)).mockResolvedValueOnce(Response.json({
       sheet: "Mục kê mẫu",

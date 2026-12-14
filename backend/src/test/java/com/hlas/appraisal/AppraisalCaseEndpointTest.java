@@ -33,6 +33,7 @@ import static org.springframework.http.HttpStatus.CONFLICT;
 import static org.springframework.http.HttpStatus.FORBIDDEN;
 import static org.springframework.http.HttpStatus.NOT_FOUND;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -80,11 +81,22 @@ class AppraisalCaseEndpointTest {
     }
 
     @Test
+    void archiveRequiresCsrfAndPassesOwnerAndRevision() throws Exception {
+        MockHttpSession session = session();
+        when(auth.requireAppraisalSpecialist("fixture-session")).thenReturn(ACTOR);
+        mvc.perform(delete(BASE + "/" + CASE_ID).param("revision", "3").session(session))
+                .andExpect(status().isForbidden());
+        mvc.perform(delete(BASE + "/" + CASE_ID).param("revision", "3").session(session)
+                .header("X-CSRF-TOKEN", csrf(session))).andExpect(status().isNoContent());
+        org.mockito.Mockito.verify(cases).archive(ACTOR, CASE_ID, 3L);
+    }
+
+    @Test
     void createsDraftAndRejectsCompletingWithoutReport() throws Exception {
         MockHttpSession session = session();
         when(auth.requireAppraisalSpecialist("fixture-session")).thenReturn(ACTOR);
         when(cases.create(eq(ACTOR), any(SaveCase.class))).thenReturn(new CaseDetail(CASE_ID, "HLAS-1",
-                "Hồ sơ tổng hợp", null, null, null, CaseStatus.DRAFT, 1, null, null, null, null, null, null, null, null, null, Map.of()));
+                "Hồ sơ tổng hợp", null, null, null, CaseStatus.DRAFT, 1, null, null, null, null, null, null, null, null, null, Map.of(), null, null, null, List.of()));
         String token = csrf(session);
         mvc.perform(post(BASE).session(session).header("X-CSRF-TOKEN", token).contentType(MediaType.APPLICATION_JSON)
                 .content("""
@@ -94,6 +106,21 @@ class AppraisalCaseEndpointTest {
                 .contentType(MediaType.APPLICATION_JSON).content("""
                         {"title":"Hồ sơ tổng hợp","status":"COMPLETED","revision":1}
                         """)).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void rejectsIncompleteParcelReferenceBeforeSavingIntake() throws Exception {
+        MockHttpSession session = session();
+        when(auth.requireAppraisalSpecialist("fixture-session")).thenReturn(ACTOR);
+        mvc.perform(post(BASE).session(session).header("X-CSRF-TOKEN", csrf(session))
+                .contentType(MediaType.APPLICATION_JSON).content("""
+                        {"title":"Hồ sơ tổng hợp","status":"DRAFT","intake":{
+                          "applicantName":"Chuyên viên thử nghiệm",
+                          "parcels1997":[{"sheetNumber":"P3","parcelNumber":""}]
+                        }}
+                        """))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(cases);
     }
 
     private MockHttpSession session() {
