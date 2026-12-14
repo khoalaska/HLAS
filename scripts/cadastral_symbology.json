@@ -1,0 +1,511 @@
+{
+  "sources": {
+    "historical": "25/2014/TT-BTNMT Phụ lục 01",
+    "display": "26/2024/TT-BTNMT Phụ lục 22",
+    "amendment": "23/2025/TT-BNNMT Điều 8 và phụ lục sửa đổi"
+  },
+  "contextReviewBySource": {
+    "a0730175b9e570905323a68182829c93811c46569156f207e348b0fdfd89d60e": [
+      "99346",
+      "F0438",
+      "F0616",
+      "F0619",
+      "F062F",
+      "9CECB",
+      "9CECC",
+      "9CECD",
+      "9CECE",
+      "9CECF",
+      "9CED0",
+      "9CED1",
+      "9CED2",
+      "9CED3",
+      "9CED4",
+      "9CED5",
+      "9CED6",
+      "9CED7",
+      "9CED8",
+      "9CED9",
+      "9CEDA",
+      "9CEDB",
+      "9CEDC",
+      "9CEDD",
+      "9CEDE",
+      "9CEDF",
+      "9CEE0",
+      "FC775"
+    ]
+  },
+  "technicalSources": {
+    "RGP": "Nét phân tờ từ layer RGP; giữ nguyên vị trí và CAD handle.",
+    "KHUNG": "Chỉ nhận nhãn có tiền tố tờ hoặc mảnh trong nội dung nguồn.",
+    "LEDUONG": "Tên đường hoặc địa vật giao thông ghi trực tiếp trên layer lề đường.",
+    "THUYHE": "Tên thủy hệ ghi trực tiếp trên layer thủy hệ."
+  },
+  "symbols": {
+    "RESIDENTIAL": {
+      "label": "Đất ở · HLAS",
+      "stroke": "#f3cc8c"
+    },
+    "AGRICULTURE": {
+      "label": "Đất nông nghiệp · HLAS",
+      "stroke": "#c3de99"
+    },
+    "PARCEL": {
+      "label": "Ranh thửa đã đối chứng",
+      "stroke": "#263642"
+    },
+    "CANDIDATE": {
+      "label": "Ứng viên cần rà soát",
+      "stroke": "#6b7d89"
+    },
+    "BOUNDARY_REFERENCE": {
+      "label": "Nét ranh nguồn chưa định danh thửa",
+      "stroke": "#83939d"
+    },
+    "ROAD": {
+      "label": "Mép đường và phần đường có căn cứ",
+      "stroke": "#92979c"
+    },
+    "WATER": {
+      "label": "Sông, ao hồ và thủy hệ",
+      "stroke": "#237ba9"
+    },
+    "BUILDING": {
+      "label": "Công trình",
+      "stroke": "#69584a",
+      "dash": [
+        5,
+        3
+      ]
+    },
+    "ADMIN": {
+      "label": "Địa giới",
+      "stroke": "#383b42",
+      "dash": [
+        9,
+        3,
+        2,
+        3
+      ]
+    },
+    "SHEET_FRAME": {
+      "label": "Khung phân tờ có số hiệu trong CAD",
+      "stroke": "#5c6370",
+      "dash": [
+        7,
+        3
+      ]
+    },
+    "MARK": {
+      "label": "Mốc",
+      "stroke": "#263642"
+    },
+    "LABEL": {
+      "label": "Nhãn bản đồ",
+      "stroke": "#263642"
+    },
+    "OTHER": {
+      "label": "Chưa phân loại",
+      "stroke": "#7d8794",
+      "dash": [
+        2,
+        4
+      ]
+    }
+  },
+  "technicalLabels": {
+    "g": "BUILDING",
+    "b": "BUILDING",
+    "b2": "BUILDING",
+    "b3": "BUILDING",
+    "ao": "WATER",
+    "lach": "WATER",
+    "ngo. be tong": "ROAD"
+  },
+  "cadRules": {
+    "LEDUONG": {
+      "kind": "ROAD",
+      "entityTypes": [
+        "LINE",
+        "LWPOLYLINE"
+      ],
+      "evidence": "Layer lề đường gốc, hình học đường và CAD handle. Chỉ diễn giải là nét lề, không suy ra cấp đường."
+    },
+    "MEPNHUA": {
+      "kind": "ROAD",
+      "entityTypes": [
+        "LINE",
+        "LWPOLYLINE"
+      ],
+      "evidence": "Nét mép mặt đường ghi trên layer MEPNHUA; giữ theo CAD handle."
+    },
+    "CAUCONG": {
+      "kind": "ROAD",
+      "entityTypes": [
+        "LINE",
+        "LWPOLYLINE"
+      ],
+      "evidence": "Nét công trình cầu và cống từ layer CAUCONG; không suy ra mặt đường hay luồng nước."
+    },
+    "AO": {
+      "kind": "WATER",
+      "entityTypes": [
+        "LINE",
+        "LWPOLYLINE"
+      ],
+      "evidence": "Nét ao từ layer AO và CAD handle; không tự khép thành vùng nước."
+    },
+    "THUYHE": {
+      "kind": "WATER",
+      "entityTypes": [
+        "LINE",
+        "LWPOLYLINE"
+      ],
+      "evidence": "Layer thủy hệ gốc và CAD handle. Phân loại ở cấp thủy hệ khi thực thể không có ghi chú nhận dạng riêng."
+    },
+    "BOBIEN": {
+      "kind": "WATER",
+      "entityTypes": [
+        "LINE",
+        "LWPOLYLINE"
+      ],
+      "evidence": "Layer bờ biển gốc và CAD handle, hiển thị dưới nhóm thủy hệ."
+    },
+    "NHA": {
+      "kind": "BUILDING",
+      "entityTypes": [
+        "LINE",
+        "LWPOLYLINE"
+      ],
+      "evidence": "Nét nguồn trên layer nhà; giữ nét riêng và CAD handle, không đóng vòng hoặc suy ra kết cấu."
+    },
+    "KHUNG": {
+      "kind": "OTHER",
+      "entityTypes": [
+        "LINE",
+        "LWPOLYLINE"
+      ],
+      "evidence": "Layer KHUNG gốc. Giữ ở lớp rà soát cho đến khi đối chiếu được từng khung."
+    }
+  },
+  "semanticRules": {
+    "PARCEL_BOUNDARY": {
+      "recognition": {
+        "entityTypes": [
+          "LINE",
+          "LWPOLYLINE",
+          "POLYLINE",
+          "ARC"
+        ],
+        "layer": "NOI"
+      },
+      "meaning": "Ranh hiện trạng ứng viên",
+      "geometryRole": "EDGE",
+      "parcelBoundary": "REVIEWED_PARTS",
+      "presentation": "PARCEL",
+      "evidence": "Đường tạo ranh khi đối chiếu được cùng nhãn và sổ; INSERT trên cùng layer là ký hiệu riêng.",
+      "sampleHandles": [],
+      "status": "CANDIDATE"
+    },
+    "PARCEL_NUMBER": {
+      "recognition": {
+        "entityTypes": [
+          "TEXT"
+        ],
+        "layer": "SOTHUA"
+      },
+      "meaning": "Số thửa đọc từ nhãn CAD",
+      "geometryRole": "ANCHOR",
+      "parcelBoundary": "NEVER",
+      "presentation": "ZOOM_NEAR",
+      "evidence": "Handle text đối chiếu với hình học đã có và số thửa trong sổ.",
+      "sampleHandles": [
+        "6C2EE",
+        "6C2D2"
+      ],
+      "status": "SOURCE_CHECKED"
+    },
+    "SHEET_LABEL": {
+      "recognition": {
+        "entityTypes": [
+          "TEXT"
+        ],
+        "layer": "MANH"
+      },
+      "meaning": "Số hiệu tờ CAD",
+      "geometryRole": "ANCHOR",
+      "parcelBoundary": "NEVER",
+      "presentation": "ZOOM_FAR",
+      "evidence": "Nhãn 51 có vị trí nằm trong vòng RGP đã truy vết.",
+      "sampleHandles": [
+        "6BCB4"
+      ],
+      "status": "SOURCE_CHECKED"
+    },
+    "SHEET_FRAME": {
+      "recognition": {
+        "entityTypes": [
+          "LWPOLYLINE"
+        ],
+        "layer": "RGP"
+      },
+      "meaning": "Khung tờ phân mảnh",
+      "geometryRole": "EDGE",
+      "parcelBoundary": "NEVER",
+      "presentation": "CONTEXT",
+      "evidence": "Vòng khép từ nét RGP chứa một nhãn MANH duy nhất.",
+      "sampleHandles": [
+        "5D633",
+        "6CAA7",
+        "7B3C6"
+      ],
+      "status": "SOURCE_CHECKED"
+    },
+    "LOCAL_BOUNDARY": {
+      "recognition": {
+        "entityTypes": [
+          "LWPOLYLINE"
+        ],
+        "layer": "KHU"
+      },
+      "meaning": "Ranh khu ghi trong CAD",
+      "geometryRole": "EDGE",
+      "parcelBoundary": "NEVER",
+      "presentation": "TECHNICAL",
+      "evidence": "Linetype DGXA, giữ riêng với khung RGP; chưa xác minh cấp địa giới.",
+      "sampleHandles": [
+        "9A194",
+        "9A195"
+      ],
+      "status": "SOURCE_CHECKED"
+    },
+    "SLOPE_MARK": {
+      "recognition": {
+        "entityTypes": [
+          "LINE"
+        ],
+        "layer": "TALY"
+      },
+      "meaning": "Nét gạch taluy",
+      "geometryRole": "SYMBOL",
+      "parcelBoundary": "NEVER",
+      "presentation": "TECHNICAL",
+      "evidence": "Chuỗi nét ngắn xen kẽ quan sát trong CAD; không suy ra hướng dòng nước.",
+      "sampleHandles": [
+        "6BA55",
+        "6BA56",
+        "6C8C5"
+      ],
+      "status": "SOURCE_CHECKED"
+    },
+    "BUILDING_NOTE": {
+      "recognition": {
+        "entityTypes": [
+          "TEXT"
+        ],
+        "layer": "LOAINHA",
+        "normalizedPattern": "(?:g|go|b|s|k)[0-9]{0,2}"
+      },
+      "meaning": "Kết cấu công trình hoặc số tầng",
+      "geometryRole": "ANCHOR",
+      "parcelBoundary": "NEVER",
+      "presentation": "TECHNICAL",
+      "evidence": "Mã ghi trong nhãn nằm trong vùng công trình; g là gạch/đá và b2 là kết cấu bê tông hai tầng theo Phụ lục 01.",
+      "sampleHandles": [
+        "6B7F9",
+        "6B7F7"
+      ],
+      "status": "SOURCE_CHECKED"
+    },
+    "WATER_NAME": {
+      "recognition": {
+        "entityTypes": [
+          "TEXT"
+        ],
+        "layer": "LOAINHA",
+        "normalizedLabels": [
+          "ao",
+          "ho",
+          "lach",
+          "kenh",
+          "muong",
+          "song",
+          "suoi",
+          "rach"
+        ]
+      },
+      "meaning": "Nhãn ao, lạch và thủy hệ",
+      "geometryRole": "ANCHOR",
+      "parcelBoundary": "NEVER",
+      "presentation": "ZOOM_NEAR",
+      "evidence": "Ao và lạch được nhận dạng từ chữ CAD; vị trí chữ chưa xác định bờ hoặc hướng dòng.",
+      "sampleHandles": [
+        "6B7F8",
+        "6CBBE",
+        "6B7CD"
+      ],
+      "status": "SOURCE_CHECKED"
+    },
+    "OBJECT_OUTLINE": {
+      "recognition": {
+        "entityTypes": [
+          "LINE",
+          "LWPOLYLINE"
+        ],
+        "layer": "DIAVAT"
+      },
+      "meaning": "Đường bao địa vật",
+      "geometryRole": "EDGE",
+      "parcelBoundary": "NEVER",
+      "presentation": "CONTEXT",
+      "evidence": "Phân biệt ao và công trình bằng đường bao đủ handle cùng nhãn duy nhất trong vùng.",
+      "sampleHandles": [
+        "6B73A",
+        "6B740",
+        "6B6C4"
+      ],
+      "status": "SOURCE_CHECKED"
+    },
+    "ROAD_SURFACE_NOTE": {
+      "recognition": {
+        "entityTypes": [
+          "TEXT"
+        ],
+        "layer": "CHAT-LIEU",
+        "normalizedPattern": "(?:duong|ngo)(?:[ .]+)(?:be tong|nhua|dat|cap phoi)"
+      },
+      "meaning": "Ghi chú chất liệu mặt đường",
+      "geometryRole": "ANCHOR",
+      "parcelBoundary": "NEVER",
+      "presentation": "TECHNICAL",
+      "evidence": "CAD ghi trực tiếp đường bê tông; nhãn không xác lập phạm vi mặt đường.",
+      "sampleHandles": [
+        "6CBD8"
+      ],
+      "status": "SOURCE_CHECKED"
+    },
+    "BRIDGE_OR_CULVERT": {
+      "recognition": {
+        "entityTypes": [
+          "LINE",
+          "LWPOLYLINE"
+        ],
+        "layer": "CAUCONG"
+      },
+      "meaning": "Nét công trình cầu hoặc cống",
+      "geometryRole": "SYMBOL",
+      "parcelBoundary": "NEVER",
+      "presentation": "TECHNICAL",
+      "evidence": "Giữ nét CAD; phân biệt cầu và cống cần ghi chú/căn cứ theo từng cụm.",
+      "sampleHandles": [
+        "6CE50",
+        "6CE54"
+      ],
+      "status": "SOURCE_CHECKED"
+    },
+    "SPOT_HEIGHT": {
+      "recognition": {
+        "entityTypes": [
+          "TEXT"
+        ],
+        "layer": "DOCAOLAY"
+      },
+      "meaning": "Ghi chú độ cao",
+      "geometryRole": "ANCHOR",
+      "parcelBoundary": "NEVER",
+      "presentation": "TECHNICAL",
+      "evidence": "Ghi chú độ cao khớp điểm khảo sát; không diễn giải thành độ rộng đường.",
+      "sampleHandles": [
+        "6CE3E",
+        "6CE2C"
+      ],
+      "status": "SOURCE_CHECKED"
+    },
+    "SURVEY_SYMBOL": {
+      "recognition": {
+        "entityTypes": [
+          "INSERT"
+        ],
+        "layer": "KC",
+        "blockNames": [
+          "KT2",
+          "KT3",
+          "KN2"
+        ]
+      },
+      "meaning": "Ký hiệu điểm khống chế",
+      "geometryRole": "SYMBOL",
+      "parcelBoundary": "NEVER",
+      "presentation": "TECHNICAL",
+      "evidence": "INSERT KT3 và vị trí điểm đo, không dùng phần đồ họa block làm ranh.",
+      "sampleHandles": [
+        "6A926"
+      ],
+      "status": "SOURCE_CHECKED"
+    },
+    "DIMENSION_NOTE": {
+      "recognition": {
+        "entityTypes": [
+          "DIMENSION"
+        ]
+      },
+      "meaning": "Chú thích kích thước CAD",
+      "geometryRole": "ANNOTATION",
+      "parcelBoundary": "NEVER",
+      "presentation": "TECHNICAL",
+      "evidence": "Cần kiểm tra điểm đầu cuối, kiểu kích thước và giao tuyến; chưa thấy DIMENSION khớp khu vực kiểm định.",
+      "sampleHandles": [],
+      "status": "REVIEW"
+    },
+    "ROAD_OR_WATER_SHARED_EDGE": {
+      "recognition": {
+        "entityTypes": [
+          "LINE",
+          "LWPOLYLINE",
+          "POLYLINE",
+          "ARC"
+        ]
+      },
+      "meaning": "Nét giao thông hoặc mép bờ trùng ranh thửa",
+      "geometryRole": "EDGE",
+      "parcelBoundary": "REVIEWED_PARTS",
+      "presentation": "CONTEXT",
+      "evidence": "GB2/TV2/TV3 là quy ước nghiệp vụ; mỗi đoạn dùng chung cần chứng cứ nguồn và hai đầu nối thật.",
+      "sampleHandles": [],
+      "status": "REVIEW"
+    },
+    "ROAD_EDGE": {
+      "recognition": {
+        "layer": "DIAVAT",
+        "entityTypes": [
+          "LINE"
+        ]
+      },
+      "meaning": "Mép tuyến đường có ghi chú chất liệu",
+      "geometryRole": "EDGE",
+      "parcelBoundary": "NEVER",
+      "presentation": "CONTEXT",
+      "evidence": "Nhãn đường bê tông nằm giữa hai nét gốc chạy song song; giữ hai mép, không tự nối đầu mút.",
+      "sampleHandles": [
+        "6B6BD",
+        "6B6BE"
+      ],
+      "status": "SOURCE_CHECKED"
+    }
+  },
+  "verifiedSharedParcelEdges": {},
+  "verifiedRoadEdges": {
+    "a0730175b9e570905323a68182829c93811c46569156f207e348b0fdfd89d60e": [
+      {
+        "layer": "DIAVAT",
+        "handles": [
+          "6B6BD",
+          "6B6BE"
+        ],
+        "labelHandle": "6CBD8",
+        "evidence": "Nhãn đường bê tông nằm giữa hai nét gốc chạy song song; giữ hai mép, không tự nối đầu mút."
+      }
+    ]
+  }
+}

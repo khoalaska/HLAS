@@ -1,0 +1,25 @@
+# Cấu hình cục bộ và khóa riêng.
+.env
+.env.*
+!.env.example
+.pgpass
+pgpass.conf
+application-local.properties
+application-local.yml
+application-local.yaml
+*.key
+*.p12
+*.jks
+
+# Cấu hình IDE và kết quả build.
+.idea/
+*.iml
+node_modules/
+dist/
+
+# Thư mục dữ liệu và bản sao lưu ở gốc dự án.
+/data/
+/storage/
+/backups/
+*.backup
+*.dump

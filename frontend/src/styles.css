@@ -1,0 +1,115 @@
+:root {
+  font-family: "Segoe UI", system-ui, sans-serif;
+  color: #142721;
+  background: #f2f5f2;
+  color-scheme: light;
+  font-synthesis: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+.app-shell {
+  width: min(100% - 2rem, 34rem);
+  margin: clamp(2rem, 9vh, 6rem) auto;
+}
+
+.app-shell h1 {
+  margin: 0 0 1.5rem;
+  font-size: clamp(2.75rem, 7vw, 4rem);
+  line-height: 1;
+  letter-spacing: -0.055em;
+}
+
+.health-panel {
+  padding: clamp(1.25rem, 5vw, 2rem);
+  border: 1px solid #d5dfd9;
+  border-radius: 1rem;
+  background: #fff;
+}
+
+.health-panel h2 {
+  margin: 0;
+  font-size: 1.35rem;
+}
+
+.health-summary {
+  margin: 0.75rem 0 0;
+  color: #43574e;
+  font-weight: 600;
+}
+
+.health-summary[data-state="healthy"],
+.health-status-list dd[data-status="UP"] {
+  color: #1d654b;
+}
+
+.health-summary[data-state="degraded"],
+.health-summary[data-state="unreachable"],
+.health-summary[data-state="invalid-response"],
+.health-status-list dd[data-status="DOWN"] {
+  color: #913c2f;
+}
+
+.health-status-list {
+  margin: 1.25rem 0 1.5rem;
+  border-top: 1px solid #dce5e0;
+}
+
+.health-status-list > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.85rem 0;
+  border-bottom: 1px solid #dce5e0;
+}
+
+.health-status-list dt {
+  font-weight: 600;
+}
+
+.health-status-list dd {
+  margin: 0;
+  color: #43574e;
+  text-align: right;
+}
+
+.health-retry {
+  max-width: 100%;
+  min-height: 2.75rem;
+  padding: 0.65rem 1rem;
+  border: 0;
+  border-radius: 0.5rem;
+  color: #fff;
+  background: #175347;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.health-retry:hover:not(:disabled) {
+  background: #103e34;
+}
+
+.health-retry:focus-visible {
+  outline: 3px solid #175347;
+  outline-offset: 3px;
+}
+
+.health-retry:disabled {
+  color: #43574e;
+  background: #e4ece7;
+  cursor: wait;
+}
+
+@media (max-width: 24rem) {
+  .health-retry {
+    width: 100%;
+  }
+}
