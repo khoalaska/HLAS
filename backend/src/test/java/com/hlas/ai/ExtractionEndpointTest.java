@@ -119,6 +119,229 @@ class ExtractionEndpointTest {
     }
 
     @Test
+    void rereadsSeparateIdentifierCellsAndMapsEvidenceBackToThePage() throws Exception {
+        try (var pdf = new PDDocument()) {
+            pdf.addPage(new PDPage());
+            pdf.addPage(new PDPage());
+            var calls = new java.util.concurrent.atomic.AtomicInteger();
+            var extraction = new DocumentExtraction(new LabelledFieldExtraction(), image -> switch (calls.getAndIncrement()) {
+                case 0 -> List.of(ocrLine("Đơn đăng ký đất đai", 100, 100, 280, 125),
+                        ocrLine("Số tờ bản đồ:", 100, 200, 220, 225),
+                        ocrLine("Số thửa đất:", 600, 200, 720, 225));
+                case 1 -> List.of(ocrLine("08", 60, 84, 90, 112));
+                case 2 -> List.of(ocrLine("125", 310, 24, 351, 51));
+                case 3 -> List.of();
+                default -> throw new AssertionError("Unexpected OCR crop");
+            });
+            var result = extraction.extract(pdfBytes(pdf), MediaType.APPLICATION_PDF,
+                    new java.util.LinkedHashSet<>(List.of(1, 2)), DOCUMENT_ID, 7);
+            var sheet = result.fields().get(0).candidates().getFirst();
+            var parcel = result.fields().get(1).candidates().getFirst();
+            assertEquals(4, calls.get());
+            assertEquals("08", sheet.normalizedValue());
+            assertEquals("125", parcel.normalizedValue());
+            assertEquals(1, sheet.evidence().locator().page());
+            assertEquals(1, parcel.evidence().locator().page());
+            assertTrue(sheet.evidence().locator().bbox().get(0) < parcel.evidence().locator().bbox().get(0));
+            assertTrue(sheet.evidence().locator().bbox().get(1) > parcel.evidence().locator().bbox().get(1));
+        }
+    }
+
+    private static ExtractionDtos.Line ocrLine(String text, int left, int top, int right, int bottom) {
+        return new ExtractionDtos.Line(text, List.of(new ExtractionDtos.Word(0, text.length(), left, top, right, bottom)));
+    }
+
+    @Test
+    void keepsTheTwoLandAreasAndRemovesTheDamagedTimeNote() {
+        var lines = List.of("Đơn đăng ký đất đai", "2. Thửa đất đăng ký",
+                "d) Sử dụng vào mục đích: 200m2 Đất ở tại đô thị và 477,2m? Đất nuôi trồng thủy sản, từ thời GIẾN nes");
+        var proposal = new LabelledFieldExtraction().locateRegistration(lines).stream()
+                .filter(span -> span.field() == ExtractionDtos.Field.LAND_TYPE).findFirst().orElseThrow();
+        assertEquals("200m2 Đất ở tại đô thị và 477,2m? Đất nuôi trồng thủy sản",
+                lines.get(proposal.lineIndex()).substring(proposal.start(), proposal.end()));
+        assertTrue(LabelledFieldExtraction.hasUnpairedLandAreas("Đất ở 200m² và Đất nuôi trồng thủy sản"));
+        assertTrue(!LabelledFieldExtraction.hasUnpairedLandAreas("Đất ở 200m² và Đất nuôi trồng thủy sản 477,2 m²"));
+    }
+
+    @Test
+    void readsNamesWithNoisyFootnotesAndKeepsUnlabelledAlternativesSeparate() {
+        var provider = new LabelledFieldExtraction();
+        var rows = List.of("Đơn đăng ký đất đai", "- .....1) Họ và tên 1; ông Nguyễn Văn Mẫu, sinh nãrn: 21/01/1980",
+                "2. Thửa đất đăng ký");
+        var names = provider.locateRegistration(rows).stream()
+                .filter(span -> span.field() == ExtractionDtos.Field.APPLICANT_NAME)
+                .map(span -> rows.get(span.lineIndex()).substring(span.start(), span.end())).toList();
+        assertEquals(List.of("Nguyễn Văn Mẫu"), names);
+        var alternatives = List.of("Đơn đăng ký đất đai", "a) Họ và tên ®; NGUYỄN VĂN MẪU - TRẦN THỊ MẪU");
+        var choices = provider.locateRegistration(alternatives).stream()
+                .filter(span -> span.field() == ExtractionDtos.Field.APPLICANT_NAME)
+                .map(span -> alternatives.get(span.lineIndex()).substring(span.start(), span.end())).toList();
+        assertEquals(List.of("NGUYỄN VĂN MẪU", "TRẦN THỊ MẪU"), choices);
+    }
+
+    @Test
+    void readsDamagedTotalUnitOnlyWhenAdjacentEntryIdentifiesSquareMetres() {
+        var rows = List.of("c) Diện tích '#: 73,5 ?; sử dụng chung: 70,5 m²; sử dụng riêng: 3 m²");
+        var total = LabelledFieldExtraction.locateTotalArea(rows).getFirst();
+        assertEquals("73,5", rows.getFirst().substring(total.start(), total.end()));
+        var brokenBullet = List.of("€) Diện tích '9: 65,0 m?; sử dụng chung: 65,0 m?");
+        var repairedTotal = LabelledFieldExtraction.locateTotalArea(brokenBullet).getFirst();
+        assertEquals("65,0", brokenBullet.getFirst().substring(repairedTotal.start(), repairedTotal.end()));
+        assertTrue(LabelledFieldExtraction.locateTotalArea(
+                List.of("c) Diện tích: 7 3 ?; sử dụng chung: 70,5 m²")).isEmpty());
+        assertTrue(LabelledFieldExtraction.locateTotalArea(
+                List.of("c) Diện tích: 73,5 ?; sử dụng chung: ........")).isEmpty());
+    }
+
+    @Test
+    void readsApplicantWhenSeparatorOrBirthYearLabelIsBroken() {
+        var lines = List.of("1. Người sử dụng đất",
+                "a) Họ và tên X?; Nguyễn Văn Mẫu, sinh",
+                "Giấy tờ: CCCD", "2. Thửa đất đăng ký");
+        var proposals = new LabelledFieldExtraction().locateRegistration(lines);
+        var name = proposals.stream().filter(span -> span.field() == ExtractionDtos.Field.APPLICANT_NAME).findFirst().orElseThrow();
+        assertEquals("Nguyễn Văn Mẫu", lines.get(name.lineIndex()).substring(name.start(), name.end()));
+    }
+
+    @Test
+    void readsApplicantOnTheNextLineAndSeparatesExplicitJointApplicant() {
+        var lines = List.of("1. Người sử dụng đất", "a) Họ và tên (1)",
+                "Ông Nguyễn Văn Mẫu và bà Trần Thị Mẫu; năm sinh: 1970",
+                "b) Địa chỉ: Địa chỉ giả lập", "2. Thửa đất đăng ký");
+        var proposals = new LabelledFieldExtraction().locateRegistration(lines);
+        for (var field : List.of(ExtractionDtos.Field.APPLICANT_NAME, ExtractionDtos.Field.SHARED_USER)) {
+            var name = proposals.stream().filter(span -> span.field() == field).findFirst().orElseThrow();
+            String expected = field == ExtractionDtos.Field.APPLICANT_NAME ? "Nguyễn Văn Mẫu" : "Trần Thị Mẫu";
+            assertEquals(2, name.lineIndex());
+            assertEquals(expected, lines.get(name.lineIndex()).substring(name.start(), name.end()));
+        }
+    }
+
+    @Test
+    void rereadsMissingApplicantInAnOcrCropWithPageEvidence() throws Exception {
+        try (var pdf = new PDDocument()) {
+            pdf.addPage(new PDPage());
+            var calls = new java.util.concurrent.atomic.AtomicInteger();
+            var extraction = new DocumentExtraction(new LabelledFieldExtraction(), image -> switch (calls.getAndIncrement()) {
+                case 0 -> List.of(ocrLine("Đơn đăng ký đất đai", 100, 100, 270, 125),
+                        ocrLine("CCCD số: 123", 100, 245, 260, 270));
+                case 1 -> List.of(ocrLine("Họ và tên Nguyễn Văn Mẫu", 60, 28, 380, 58));
+                default -> throw new AssertionError("Unexpected extra OCR read");
+            });
+            var result = extraction.extract(pdfBytes(pdf), MediaType.APPLICATION_PDF,
+                    java.util.Set.of(1), DOCUMENT_ID, 1);
+            var name = result.fields().stream().filter(finding -> finding.field() == ExtractionDtos.Field.APPLICANT_NAME)
+                    .findFirst().orElseThrow().candidates().getFirst();
+            assertEquals(2, calls.get());
+            assertEquals("Nguyễn Văn Mẫu", name.normalizedValue());
+            assertEquals(1, name.evidence().locator().page());
+            assertEquals(4, name.evidence().locator().bbox().size());
+        }
+    }
+
+    @Test
+    void readsRegistrationAreaTypesHistoryAndAssetsFromTheirOwnLabels() throws Exception {
+        var extraction = new DocumentExtraction(new LabelledFieldExtraction(), ignored -> {
+            throw new AssertionError("The PDF text contains the form values");
+        });
+        var result = extraction.extract(textPdf(List.of("Đơn đăng ký đất đai", "2. Thửa đất đăng ký",
+                        "c) Diện tích (6): 452 m2; sử dụng chung: 430 m2; sử dụng riêng: 22 m2",
+                        "d) Sử dụng vào mục đích: Đất ở 200 m2, đất trồng cây lâu năm 252 m2", "Từ thời điểm: Năm 2004",
+                        "e) Nguồn gốc sử dụng đất: Nhận chuyển nhượng",
+                        "theo hồ sơ kê khai. Trong quá trình sử dụng, gia đình xây nhà cấp 4.",
+                        "3. Nhà ở, công trình xây dựng",
+                        "a) Loại nhà ở, công trình xây dựng: Nhà cấp 4",
+                        "b) Diện tích xây dựng: 95 m2",
+                        "đ) Số tầng: 1 tầng",
+                        "4. Đề nghị của người sử dụng đất")), MediaType.APPLICATION_PDF, java.util.Set.of(1), DOCUMENT_ID, 1);
+        var findings = new java.util.EnumMap<ExtractionDtos.Field, List<ExtractionDtos.Candidate>>(ExtractionDtos.Field.class);
+        for (var finding : result.fields()) findings.put(finding.field(), finding.candidates());
+        assertEquals("452", findings.get(ExtractionDtos.Field.DECLARED_AREA_M2).getFirst().normalizedValue());
+        assertEquals("Đất ở 200 m2, đất trồng cây lâu năm 252 m2",
+                findings.get(ExtractionDtos.Field.LAND_TYPE).getFirst().originalValue());
+        var origin = findings.get(ExtractionDtos.Field.LAND_ORIGIN).getFirst();
+        assertEquals("Nhận chuyển nhượng theo hồ sơ kê khai. Trong quá trình sử dụng, gia đình xây nhà cấp 4.",
+                origin.normalizedValue());
+        assertEquals(1, origin.evidence().locator().page());
+        assertEquals(4, origin.evidence().locator().bbox().size());
+        assertEquals("Năm 2004", findings.get(ExtractionDtos.Field.FIRST_USE).getFirst().normalizedValue());
+        assertEquals("gia đình xây nhà cấp 4.", findings.get(ExtractionDtos.Field.LAND_HISTORY).getFirst().normalizedValue());
+        assertEquals("95", findings.get(ExtractionDtos.Field.BUILDING_AREA_M2).getFirst().normalizedValue());
+        assertEquals("1", findings.get(ExtractionDtos.Field.FLOORS).getFirst().normalizedValue());
+        assertTrue(findings.get(ExtractionDtos.Field.DWELLING).stream()
+                .anyMatch(candidate -> "Nhà cấp 4".equals(candidate.normalizedValue())));
+    }
+
+    @Test
+    void readsTheCompleteLandOriginParagraphFromTheRegistrationForm() throws Exception {
+        List<String> origin = List.of(
+                "Gia đình nhận chuyển nhượng theo hồ sơ kê khai.",
+                "Sau khi nhận bàn giao, gia đình sử dụng phần đất này.",
+                "Việc sử dụng được ghi nhận trong hồ sơ lưu tại địa phương.",
+                "Tài liệu kê khai mô tả quá trình sử dụng qua từng thời kỳ.",
+                "Gia đình tiếp tục sử dụng đất theo nội dung đã kê khai.",
+                "Thông tin chuyển nhượng được ghi trong giấy tờ kèm theo.",
+                "Trong quá trình sử dụng, gia đình có sửa lại hàng rào.",
+                "Phần đất còn lại tiếp tục được dùng làm vườn.",
+                "Đoạn này là dòng cuối của phần khai về nguồn gốc.");
+        var page = new java.util.ArrayList<>(List.of("Đơn đăng ký đất đai",
+                "e) Nguồn gốc sử dụng đất? " + origin.getFirst()));
+        page.addAll(origin.subList(1, origin.size()));
+        page.add("Hiện trạng sử dụng đất: Có công trình.");
+        page.add("4. Tài sản gắn liền với đất");
+        var extraction = new DocumentExtraction(new LabelledFieldExtraction(), ignored -> {
+            throw new AssertionError("The PDF text contains the complete land origin");
+        });
+        var result = extraction.extract(textPdf(page), MediaType.APPLICATION_PDF, java.util.Set.of(1), DOCUMENT_ID, 1);
+        var candidates = result.fields().stream().filter(finding -> finding.field() == ExtractionDtos.Field.LAND_ORIGIN)
+                .findFirst().orElseThrow().candidates();
+        assertEquals(List.of(String.join(" ", origin)),
+                candidates.stream().map(ExtractionDtos.Candidate::normalizedValue).toList());
+        assertEquals(1, candidates.getFirst().evidence().locator().page());
+        assertEquals(4, candidates.getFirst().evidence().locator().bbox().size());
+    }
+
+    @Test
+    void recoversMissingFieldsFromTheRegistrationParcelSection() throws Exception {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var extraction = new DocumentExtraction(new LabelledFieldExtraction(), image -> switch (calls.getAndIncrement()) {
+            case 0 -> List.of(ocrLine("Đơn đăng ký đất đai", 100, 100, 450, 125),
+                    ocrLine("2. Thửa đất đăng ký", 100, 300, 450, 325),
+                    ocrLine("a) Thửa đất số: 53", 100, 410, 500, 434),
+                    ocrLine("g) Có quyền hoặc hạn chế quyền", 100, 690, 510, 714));
+            case 1 -> List.of(ocrLine("a) Thửa đất số: 53; Tờ bản đồ số: 46", 20, 50, 350, 76),
+                    ocrLine("b) Địa chỉ thửa đất: Địa chỉ kiểm thử", 20, 90, 350, 115),
+                    ocrLine("c) Diện tích: 402,5 m2", 20, 140, 330, 166),
+                    ocrLine("e) Nguồn gốc sử dụng đất: Gia đình khai hoang.", 20, 185, 365, 212),
+                    ocrLine("g) Có quyền hoặc hạn chế quyền", 20, 225, 350, 250));
+            default -> throw new AssertionError("Unexpected extra OCR read");
+        });
+        var result = extraction.extract(textPdf(List.of()), MediaType.APPLICATION_PDF, java.util.Set.of(1), DOCUMENT_ID, 1);
+        var findings = new java.util.EnumMap<ExtractionDtos.Field, List<ExtractionDtos.Candidate>>(ExtractionDtos.Field.class);
+        for (var finding : result.fields()) findings.put(finding.field(), finding.candidates());
+        assertEquals(2, calls.get());
+        assertEquals("46", findings.get(ExtractionDtos.Field.SHEET_NUMBER).getFirst().normalizedValue());
+        assertEquals("402.5", findings.get(ExtractionDtos.Field.DECLARED_AREA_M2).getFirst().normalizedValue());
+        var origin = findings.get(ExtractionDtos.Field.LAND_ORIGIN).getFirst();
+        assertEquals("Gia đình khai hoang.", origin.normalizedValue());
+        assertEquals(1, origin.evidence().locator().page());
+    }
+
+    @Test
+    void readsCurrentRegistrationIdentifiersWithoutTreatingFootnotesOrOldNumbersAsCandidates() throws Exception {
+        var extraction = new DocumentExtraction(new LabelledFieldExtraction(), ignored -> {
+            throw new AssertionError("The PDF text has the identifiers");
+        });
+        var result = extraction.extract(textPdf(List.of("Đơn đăng ký đất đai",
+                        "a) Thửa đất số(4a): 125 (76+77 cũ); Tờ bản đồ số(4b): 08 mới (02 cũ)",
+                        "Lịch sử thửa đất số: 76")), MediaType.APPLICATION_PDF, java.util.Set.of(1), DOCUMENT_ID, 1);
+        assertEquals(List.of("08"), result.fields().get(0).candidates().stream()
+                .map(ExtractionDtos.Candidate::normalizedValue).toList());
+        assertEquals(List.of("125"), result.fields().get(1).candidates().stream()
+                .map(ExtractionDtos.Candidate::normalizedValue).toList());
+    }
+
+    @Test
     void keepsDistinctCandidatesAndTheirEvidenceAcrossPages() throws Exception {
         useDocument(MediaType.APPLICATION_PDF, textPdf(List.of("Số thửa đất: 125", "Tài liệu tổng hợp"),
                 List.of("Số thửa đất: 126 hoặc 127", "Tài liệu tổng hợp")));
@@ -354,7 +577,7 @@ class ExtractionEndpointTest {
     }
 
     @SafeVarargs
-    private static byte[] textPdf(List<String>... pages) throws IOException {
+    static byte[] textPdf(List<String>... pages) throws IOException {
         try (var pdf = new PDDocument()) {
             var font = PDType0Font.load(pdf, fixtureFont().toFile());
             for (var lines : pages) {

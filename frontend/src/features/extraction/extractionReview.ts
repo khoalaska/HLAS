@@ -42,6 +42,7 @@ export function currentDeclaration(caseDetail: CaseDetail, field: ExtractionFiel
 }
 
 export function reviewValueLimit(field: WorkingField): number {
+  if (field === "LAND_ORIGIN") return 3000;
   return field === "SHEET_NUMBER" || field === "PARCEL_NUMBER" ? 30 : 255;
 }
 

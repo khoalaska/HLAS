@@ -42,9 +42,19 @@ interface Props {
 export function AtlasLayerPanel({
   catalogue, current, version, open, disabled, onBrowse, children, libraryControls, compactControls, symbols, hiddenContext, onToggleContext,
 }: Props) {
+  const sourceButtons = compactControls ?? groups.map(item => {
+    const source = catalogue.find(entry => entry.code === item.code);
+    return <button type="button" className="atlas-compact-map" key={item.code}
+      aria-pressed={current?.code === item.code} disabled={!source || disabled}
+      onClick={() => {
+        if (source) onBrowse(source, current?.code === source.code ? version?.id ?? null : source.defaultVersionId);
+      }}>
+      <AtlasSourceGlyph code={item.code} /><span>{item.label}</span>
+    </button>;
+  });
   return <section className="atlas-layers atlas-surface" aria-label="Bản đồ nguồn" data-open={open}
-    hidden={!open && !compactControls}>
-      {!open && compactControls && <div className="atlas-compact-maps">{compactControls}</div>}
+    hidden={!open && !compactControls && catalogue.length === 0}>
+      {!open && <nav className="atlas-compact-maps" aria-label="Chọn nguồn bản đồ">{sourceButtons}</nav>}
       <div className="atlas-layer-motion" data-open={open}>
         <div id="atlas-layer-content" className="atlas-layer-content" inert={!open} aria-hidden={!open}>
           {libraryControls ? <div className="cad-pilot-controls">{libraryControls}</div> : <>

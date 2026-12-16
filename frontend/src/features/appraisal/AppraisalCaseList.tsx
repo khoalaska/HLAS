@@ -112,56 +112,60 @@ export function AppraisalCaseList({ onOpen, onCreate, onBack, onArchived, onSess
     }
   }
 
-  return <section className="case-library intake-scene" aria-labelledby="case-library-title">
-    <header className="case-library-bar">
-      <button className="intake-back" type="button" onClick={onBack}>Về bản đồ</button>
-      <span className="case-library-brand"><AtlasIcon name="logo" />HLAS</span>
-      <button type="button" className="core-primary" onClick={onCreate}>Tạo hồ sơ</button>
-    </header>
-    <div className="case-library-content">
-      <h1 id="case-library-title">Hồ sơ thẩm định</h1>
-      <form className="case-library-filters" onSubmit={search}>
-        <label>Tìm hồ sơ<input value={filters.query} placeholder="Mã hồ sơ, người đăng ký, số tờ hoặc số thửa"
-          maxLength={100} onChange={event => setFilters({ ...filters, query: event.currentTarget.value })} /></label>
-        <label>Trạng thái<select value={filters.status}
-          onChange={event => setFilters({ ...filters, status: event.currentTarget.value as CaseFilters["status"] })}>
-          <option value="">Tất cả</option><option value="DRAFT">Nháp</option><option value="IN_PROGRESS">Đang thẩm định</option>
-        </select></label>
-        <label>Từ ngày<input type="date" value={filters.updatedFrom} onChange={e => setFilters({ ...filters, updatedFrom: e.currentTarget.value })} /></label>
-        <label>Đến ngày<input type="date" value={filters.updatedThrough} onChange={e => setFilters({ ...filters, updatedThrough: e.currentTarget.value })} /></label>
-        <button type="submit">Tìm kiếm</button>
-      </form>
-      {error && <p className="core-error" role="alert">{error}</p>}
-      {message && <p role="status">{message}</p>}
-      {loading && <p role="status">Đang tải hồ sơ…</p>}
-      {!loading && !error && rows.length === 0 && <p className="case-library-empty">Chưa có hồ sơ phù hợp.</p>}
-      {!!rows.length && <div className="case-library-table">
-        <table className="core-table">
-          <thead><tr><th scope="col">Hồ sơ</th><th scope="col">Tờ / thửa</th><th scope="col">Trạng thái</th>
-            <th scope="col">Cập nhật</th><th scope="col"><span className="atlas-visually-hidden">Thao tác</span></th></tr></thead>
-          <tbody>{rows.map(item => <tr key={item.id}>
-            <td><span className="core-code">{item.code}</span><strong>{item.title}</strong>{item.applicantName && <small>{item.applicantName}</small>}</td>
-            <td>{[item.sheetNumber, item.parcelNumber].filter(Boolean).join(" / ") || "—"}</td>
-            <td><span className="core-chip" data-status={item.status}>{caseStatusLabel[item.status]}</span>
-              {item.resumeStep && <small>{stepLabels[item.resumeStep]}</small>}</td>
-            <td><time dateTime={item.updatedAt}>{dateFormat.format(new Date(item.updatedAt))}</time></td>
-            <td className="case-library-actions"><button type="button" onClick={() => onOpen(item.id)}>
-              {item.resumeStep && item.resumeStep !== "WORKSPACE" ? "Tiếp tục" : "Mở hồ sơ"}</button>
-              {item.status !== "COMPLETED" && <button type="button" aria-label={"Xóa hồ sơ " + item.code}
-                onClick={() => setSelected(item)}>Xóa</button>}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>}
-      {cursor && <button type="button" disabled={loading} onClick={() => void loadMore()}>Xem thêm hồ sơ</button>}
-    </div>
-    <dialog ref={confirmDialog} className="case-library-confirm" aria-labelledby="case-delete-title" onCancel={event => {
-      if (archiving) event.preventDefault();
-      else setSelected(null);
-    }}>
-      {selected && <><h2 id="case-delete-title">Xóa hồ sơ {selected.code}?</h2>
-        <p>Tài liệu, chứng cứ và lịch sử được lưu lại.</p>
-        <div><button autoFocus type="button" disabled={archiving} onClick={() => { confirmDialog.current?.close(); setSelected(null); }}>Quay lại</button>
-          <button type="button" disabled={archiving} onClick={() => void remove()}>{archiving ? "Đang xóa…" : "Xóa hồ sơ"}</button></div></>}
-    </dialog>
-  </section>;
+  return <div className="intake-overlay">
+    <section className="intake-dialog case-library" role="dialog" aria-modal="true" aria-labelledby="case-library-title">
+      <header className="intake-dialog-header">
+        <h1 id="case-library-title">Quản lý hồ sơ</h1>
+        <button className="intake-dialog-close" type="button" aria-label="Đóng quản lý hồ sơ" onClick={onBack}><AtlasIcon name="close" /></button>
+      </header>
+      <div className="intake-dialog-body case-library-content">
+        <form className="case-library-filters" onSubmit={search}>
+          <label>Tìm hồ sơ<input value={filters.query} placeholder="Mã hồ sơ, người đăng ký, số tờ hoặc số thửa"
+            maxLength={100} onChange={event => setFilters({ ...filters, query: event.currentTarget.value })} /></label>
+          <label>Trạng thái<select value={filters.status}
+            onChange={event => setFilters({ ...filters, status: event.currentTarget.value as CaseFilters["status"] })}>
+            <option value="">Tất cả</option><option value="DRAFT">Nháp</option><option value="IN_PROGRESS">Đang thẩm định</option>
+          </select></label>
+          <label>Từ ngày<input type="date" value={filters.updatedFrom} onChange={e => setFilters({ ...filters, updatedFrom: e.currentTarget.value })} /></label>
+          <label>Đến ngày<input type="date" value={filters.updatedThrough} onChange={e => setFilters({ ...filters, updatedThrough: e.currentTarget.value })} /></label>
+          <button type="submit">Tìm kiếm</button>
+        </form>
+        {error && <p className="core-error" role="alert">{error}</p>}
+        {message && <p role="status">{message}</p>}
+        {loading && <p role="status">Đang tải hồ sơ…</p>}
+        {!loading && !error && rows.length === 0 && <p className="case-library-empty">Chưa có hồ sơ phù hợp.</p>}
+        {!!rows.length && <div className="case-library-table">
+          <table className="core-table">
+            <thead><tr><th scope="col">Hồ sơ</th><th scope="col">Tờ / thửa</th><th scope="col">Trạng thái</th>
+              <th scope="col">Cập nhật</th><th scope="col"><span className="atlas-visually-hidden">Thao tác</span></th></tr></thead>
+            <tbody>{rows.map(item => <tr key={item.id}>
+              <td><span className="core-code">{item.code}</span><strong>{item.title}</strong>{item.applicantName && <small>{item.applicantName}</small>}</td>
+              <td>{[item.sheetNumber, item.parcelNumber].filter(Boolean).join(" / ") || "—"}</td>
+              <td><span className="core-chip" data-status={item.status}>{caseStatusLabel[item.status]}</span>
+                {item.resumeStep && <small>{stepLabels[item.resumeStep]}</small>}</td>
+              <td><time dateTime={item.updatedAt}>{dateFormat.format(new Date(item.updatedAt))}</time></td>
+              <td className="case-library-actions"><button type="button" onClick={() => onOpen(item.id)}>
+                {item.resumeStep && item.resumeStep !== "WORKSPACE" ? "Tiếp tục" : "Mở hồ sơ"}</button>
+                {item.status !== "COMPLETED" && <button type="button" aria-label={"Xóa hồ sơ " + item.code}
+                  onClick={() => setSelected(item)}>Xóa</button>}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>}
+        {cursor && <button type="button" disabled={loading} onClick={() => void loadMore()}>Xem thêm hồ sơ</button>}
+      </div>
+      <footer className="intake-dialog-footer intake-actions">
+        <button className="intake-footer-back" type="button" onClick={onBack}>Về bản đồ</button>
+        <button type="button" className="core-primary" onClick={onCreate}>Tạo hồ sơ</button>
+      </footer>
+      <dialog ref={confirmDialog} className="case-library-confirm" aria-labelledby="case-delete-title" onCancel={event => {
+        if (archiving) event.preventDefault();
+        else setSelected(null);
+      }}>
+        {selected && <><h2 id="case-delete-title">Xóa hồ sơ {selected.code}?</h2>
+          <p>Tài liệu, chứng cứ và lịch sử được lưu lại.</p>
+          <div><button autoFocus type="button" disabled={archiving} onClick={() => { confirmDialog.current?.close(); setSelected(null); }}>Quay lại</button>
+            <button type="button" disabled={archiving} onClick={() => void remove()}>{archiving ? "Đang xóa…" : "Xóa hồ sơ"}</button></div></>}
+      </dialog>
+    </section>
+  </div>;
 }

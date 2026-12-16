@@ -280,9 +280,11 @@ class AppraisalCaseRepository {
                 if (!(batch instanceof ObjectNode object)) continue;
                 // Bản nháp chỉ nhận ứng viên và locator. Giữ transcript gốc trong lịch sử.
                 java.util.Set<Integer> pagesRead = new java.util.HashSet<>();
-                for (JsonNode page : object.path("pageReadings")) pagesRead.add(page.path("page").asInt());
+                for (JsonNode page : object.path("pageReadings")) {
+                    pagesRead.add(page.path("page").asInt());
+                    if (page instanceof ObjectNode reading) reading.remove("originalText");
+                }
                 completed += pagesRead.size();
-                object.remove("pageReadings");
                 object.put("documentId", documentId.toString());
                 for (JsonNode finding : object.path("fields")) {
                     for (JsonNode candidate : finding.path("candidates")) {

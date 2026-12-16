@@ -22,6 +22,7 @@ interface Props {
   mapGroups: MapGroup[];
   selected: ParcelSelection | null;
   coordinates: CoordinateInput | null;
+  coordinateDraft?: string | null;
   coordinateSource: { id: string; label: string } | null;
   readOnly: boolean;
   onSelectParcel: (parcel: Parcel, versionId: string) => void;
@@ -147,7 +148,7 @@ export function ParcelPanel(props: Props) {
       )}
       </>}
       {props.mode !== "lookup" && props.mode !== "detail" && <CoordinatesEditor mapGroups={props.mapGroups} initial={props.coordinates} coordinateSource={props.coordinateSource}
-        readOnly={props.readOnly} onSourceClear={props.onClearCoordinateSource}
+        coordinateDraft={props.coordinateDraft} readOnly={props.readOnly} onSourceClear={props.onClearCoordinateSource}
         onUse={props.onCoordinates} onSessionExpired={onSessionExpired} />}
     </>
   );
@@ -156,6 +157,7 @@ export function ParcelPanel(props: Props) {
 interface CoordinateProps {
   mapGroups: MapGroup[];
   initial: CoordinateInput | null;
+  coordinateDraft?: string | null;
   coordinateSource: Props["coordinateSource"];
   onSourceClear: () => void;
   readOnly: boolean;
@@ -188,9 +190,9 @@ export async function validateCoordinateOrders(input: CoordinateInput, geographi
   return interpretations;
 }
 
-function CoordinatesEditor({ mapGroups, initial, coordinateSource, onSourceClear, readOnly, onUse, onSessionExpired }: CoordinateProps) {
+function CoordinatesEditor({ mapGroups, initial, coordinateDraft, coordinateSource, onSourceClear, readOnly, onUse, onSessionExpired }: CoordinateProps) {
   const version = configuredCoordinateVersion(mapGroups, initial?.datasetVersionId);
-  const [raw, setRaw] = useState(initial?.points.map(point => point.join(" ")).join("\n") ?? "");
+  const [raw, setRaw] = useState(() => initial?.points.map(point => point.join(" ")).join("\n") ?? coordinateDraft ?? "");
   const [status, setStatus] = useState("");
   const [checking, setChecking] = useState(false);
   const request = useRef<AbortController | null>(null);

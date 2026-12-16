@@ -51,7 +51,7 @@ it.each([admin, user])("opens the confirmed $role session", async session => {
   if (session.role === "APPRAISAL_SPECIALIST") {
     const intro = await screen.findByRole("region", { name: "Khởi động HLAS" });
     fireEvent.click(within(intro).getByRole("button", { name: "Bỏ qua giới thiệu" }));
-    await screen.findByRole("heading", { name: "Không gian thẩm định địa chính" });
+    await screen.findByRole("navigation", { name: "Tác vụ chuyên viên" });
     fireEvent.click(screen.getByRole("button", { name: "Mở bản đồ địa chính" }));
     expect(screen.getByRole("navigation", { name: "Tác vụ thẩm định chính" })).toBeTruthy();
     fireEvent.click(screen.getByLabelText("Tài khoản"));

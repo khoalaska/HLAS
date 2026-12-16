@@ -31,6 +31,11 @@ export interface SavedDeclaration {
 
 export type DeclarationChanges = Partial<Record<DeclarationField, DeclarationChange | null>>;
 
+export interface LandTypeArea {
+  landType: string;
+  areaM2: string | null;
+}
+
 export interface IntakeDetails {
   applicantName: string | null;
   pendingReview?: ManualDraft | null;
@@ -47,6 +52,7 @@ export interface IntakeDetails {
   buildingAreaM2: number | null;
   floors: number | null;
   propertyDetails: string | null;
+  landTypes?: LandTypeArea[] | null;
 }
 
 export interface CaseForm {

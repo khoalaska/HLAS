@@ -7,6 +7,7 @@ export interface IntakeEvidenceSource {
   name: string;
   page: number;
   bbox: Bbox | null;
+  initialZoom?: number;
 }
 
 interface ViewerProps {
@@ -28,15 +29,15 @@ export function IntakePdfViewer({ source, onClose, onSessionExpired }: ViewerPro
   const viewer = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState(source.page);
   const [pageCount, setPageCount] = useState(0);
-  const [zoom, setZoom] = useState(1);
+  const [zoom, setZoom] = useState(source.initialZoom ?? 1);
   const [rotation, setRotation] = useState(0);
   const [notice, setNotice] = useState("");
 
   useEffect(() => { setPage(source.page); }, [source]);
   useEffect(() => { setPageCount(0); }, [source.path]);
 
-  function tool(icon: keyof typeof tools, label: string, action: () => void, disabled = false) {
-    return <button type="button" aria-label={label} title={label} onClick={action} disabled={disabled}>
+  function tool(icon: keyof typeof tools, label: string, action: () => void, disabled = false, className?: string) {
+    return <button type="button" aria-label={label} title={label} onClick={action} disabled={disabled} className={className}>
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
         strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{tools[icon]}</svg>
     </button>;
@@ -55,6 +56,7 @@ export function IntakePdfViewer({ source, onClose, onSessionExpired }: ViewerPro
   return <div className="intake-pdf-viewer" ref={viewer}>
     <header>
       <h2>{source.name}</h2>
+      {tool("close", "Đóng chứng cứ", onClose, false, "intake-pdf-close")}
       <div className="intake-pdf-toolbar" role="group" aria-label="Công cụ PDF">
         {tool("previous", "Trang trước", () => setPage(page - 1), page <= 1)}
         <output aria-label="Số trang">{page} / {pageCount || "…"}</output>
@@ -65,7 +67,6 @@ export function IntakePdfViewer({ source, onClose, onSessionExpired }: ViewerPro
         {tool("rotate", "Xoay trang", () => setRotation((rotation + 90) % 360))}
         {tool("fit", "Vừa trang", () => setZoom(1))}
         {tool("fullscreen", "Toàn màn hình", () => void toggleFullscreen())}
-        {tool("close", "Đóng chứng cứ", onClose)}
       </div>
       {notice && <p role="status">{notice}</p>}
       {!source.bbox && <p className="intake-pdf-page-only">Chứng cứ cấp trang</p>}

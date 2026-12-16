@@ -10,7 +10,7 @@ import { createWorkingSession, workingPdfPath, type WorkingPdf, type WorkingPdfB
 import { reviewFieldLabels } from "../extraction/extractionReview";
 import { MapCanvas } from "../gis/MapCanvas";
 import { CadPilotMap, LocalScanVectorMap } from "../gis/CadPilotMap";
-import { orderFromHeader, parseCoordinatePoints, projectedOrderLabel } from "../gis/coordinateInput";
+import { orderFromHeader, parseCoordinatePoints, projectedOrderLabel, reviewedCoordinateText } from "../gis/coordinateInput";
 import { cadSources, loadCadLibrary, cadCoordinateOptions, parseCadCoordinates, sameCadTarget, type CadScan,
   type CadGroup, type CadPilot, type CadPoint } from "../gis/cadPilot";
 import {
@@ -38,9 +38,9 @@ import "./atlas.css";
 import "./rebuild.css";
 import { WorkspaceWelcome } from "./WorkspaceWelcome";
 import { EarthArrival } from "./EarthArrival";
-import { AppraisalIntake, IntakeMethod, SavedIntakeDetails } from "./AppraisalIntake";
+import { AppraisalIntake, IntakeSteps, SavedIntakeDetails } from "./AppraisalIntake";
 import { applyIntakeReview, appraisalWorkflow, initialWorkflow, intakeReviewFields, intakeSuggestions, linkedIntakeReviews, prefillIntake, scopedIntakeSuggestions,
-  draftFromCase, draftFromMap, manualCaseForm, reviewMatchesDraft, type ManualDraft } from "./appraisalWorkflow";
+  clearIntakeField, draftFromCase, draftFromMap, manualCaseForm, reviewMatchesDraft, type ManualDraft } from "./appraisalWorkflow";
 import { IntakeEvidenceDialog, type IntakeEvidenceSource } from "./IntakeEvidenceDialog";
 import { IntakeCoordinateReview } from "./IntakeCoordinateReview";
 import { CaseSpatialPanel } from "./CaseSpatialPanel";
@@ -80,9 +80,11 @@ interface WorkspaceProps {
 }
 
 export function AppraisalWorkspace({ busy, notice, onLogout, onSessionExpired, showWelcome = false }: WorkspaceProps) {
+  const [workflow, dispatch] = useReducer(appraisalWorkflow, showWelcome,
+    welcome => initialWorkflow(caseFromUrl(), welcome));
   const [intakeCase, setIntakeCase] = useState<CaseDetail | null>(null);
   const [intakeSources, setIntakeSources] = useState<ArchivedReview[]>([]);
-  const intakeCaseId = intakeCase?.id;
+  const intakeCaseId = workflow.stage === "COORDINATE_REVIEW" ? intakeCase?.id : undefined;
   const intakeCaseRevision = intakeCase?.revision;
   useEffect(() => {
     if (!intakeCaseId) {
@@ -101,8 +103,6 @@ export function AppraisalWorkspace({ busy, notice, onLogout, onSessionExpired, s
     return () => abort.abort();
   }, [intakeCaseId, intakeCaseRevision, onSessionExpired]);
   const [mapIntake, setMapIntake] = useState<Pick<CaseForm, "coordinates" | "activeMapVersionId" | "selectedParcelVersionId"> | null>(null);
-  const [workflow, dispatch] = useReducer(appraisalWorkflow, showWelcome,
-    welcome => initialWorkflow(caseFromUrl(), welcome));
   const [dark, setDark] = useState(false);
   const [intakePending, setIntakePending] = useState(false);
   const [intakeError, setIntakeError] = useState("");
@@ -112,13 +112,15 @@ export function AppraisalWorkspace({ busy, notice, onLogout, onSessionExpired, s
   const autoFilledFields = useRef(new Set<keyof typeof intakeReviewFields>());
   const reviewDocuments = useMemo(() => [...intakeCase?.reviewDocuments ?? [], ...intakeSession?.documents ?? []],
     [intakeCase?.reviewDocuments, intakeSession?.documents]);
-  const suggestions = useMemo(() => intakeSuggestions(reviewDocuments), [reviewDocuments]);
-  const coordinateTables = useMemo(() => reviewDocuments.flatMap(document =>
+  const reviewing = workflow.stage === "FIELD_REVIEW" || workflow.stage === "COORDINATE_REVIEW";
+  const suggestions = useMemo(() => reviewing ? intakeSuggestions(reviewDocuments) : [], [reviewDocuments, reviewing]);
+  const coordinateTables = useMemo(() => reviewing ? reviewDocuments.flatMap(document =>
     document.batches.flatMap((batch, batchIndex) => batch.coordinateTables.map((table, item) => ({
       table, documentName: document.name,
       review: { documentId: document.id, batch: batchIndex, item, field: "COORDINATES" as const, value: "",
         sourceRevision: document.sourceRevision },
-    })))), [reviewDocuments]);
+    })).filter(({ table }) => table.evidence.locatorType === "PDF_REGION" && table.page === table.evidence.locator.page
+      && table.page >= 1 && table.page <= document.pageCount))) : [], [reviewDocuments, reviewing]);
   const [intakeSource, setIntakeSource] = useState<IntakeEvidenceSource | null>(null);
   const [intakeEvidenceOpen, setIntakeEvidenceOpen] = useState(false);
   const [intakeRaw, setIntakeRaw] = useState("");
@@ -152,9 +154,16 @@ export function AppraisalWorkspace({ busy, notice, onLogout, onSessionExpired, s
   }
 
   function updateIntakeDraft(draft: ManualDraft) {
+    if ((workflow.draft.sheetNumber.trim() && workflow.draft.sheetNumber !== draft.sheetNumber)
+        || (workflow.draft.parcelNumber.trim() && workflow.draft.parcelNumber !== draft.parcelNumber)) {
+      resetParcelProposals(draft);
+    }
     for (const field of autoFilledFields.current) {
       const key = intakeReviewFields[field];
-      if (key && draft[key] !== workflow.draft[key]) autoFilledFields.current.delete(field);
+      if (key && draft[key] !== workflow.draft[key]
+          || field === "LAND_TYPE" && draft.landTypeRows !== workflow.draft.landTypeRows) {
+        autoFilledFields.current.delete(field);
+      }
     }
     setIntakeReviews(current => current.filter(review => {
       if (review.intakeYear && review.intakeRow !== undefined) {
@@ -169,19 +178,32 @@ export function AppraisalWorkspace({ busy, notice, onLogout, onSessionExpired, s
     dispatch({ type: "DRAFT", draft });
   }
 
-  function confirmIntakeReview(review: WorkingReview) {
-    if (review.field !== "COORDINATES") autoFilledFields.current.delete(review.field);
-    const draft = applyIntakeReview(workflow.draft, review);
-    if (draft === workflow.draft) return;
-    const identifierChanged = review.field === "SHEET_NUMBER" || review.field === "PARCEL_NUMBER";
-    const base = { ...draft };
-    if (identifierChanged) {
-      for (const field of autoFilledFields.current) {
-        if (field === "SHEET_NUMBER" || field === "PARCEL_NUMBER" || field === "APPLICANT_NAME" || field === "APPLICANT_ADDRESS") continue;
-        const key = intakeReviewFields[field];
-        if (key) base[key] = "";
-      }
+  function resetParcelProposals(draft: ManualDraft) {
+    for (const field of autoFilledFields.current) {
+      if (field === "SHEET_NUMBER" || field === "PARCEL_NUMBER" || field === "APPLICANT_NAME" || field === "APPLICANT_ADDRESS") continue;
+      clearIntakeField(draft, field);
+      autoFilledFields.current.delete(field);
     }
+    if (intakeCoordinate) {
+      setIntakeCoordinate(null);
+      setIntakeRaw("");
+    }
+  }
+
+  function confirmIntakeReview(review: WorkingReview) {
+    confirmIntakeReviews([review]);
+  }
+
+  function confirmIntakeReviews(reviews: WorkingReview[]) {
+    let draft = workflow.draft;
+    for (const review of reviews) {
+      if (review.field !== "COORDINATES") autoFilledFields.current.delete(review.field);
+      draft = applyIntakeReview(draft, review);
+    }
+    if (draft === workflow.draft) return;
+    const identifierChanged = draft.sheetNumber !== workflow.draft.sheetNumber || draft.parcelNumber !== workflow.draft.parcelNumber;
+    const base = { ...draft };
+    if (identifierChanged) resetParcelProposals(base);
     const proposed = identifierChanged ? prefillIntake(base, suggestions) : { draft, reviews: [] };
     for (const added of proposed.reviews) {
       if (added.field === "COORDINATES") continue;
@@ -190,13 +212,13 @@ export function AppraisalWorkspace({ busy, notice, onLogout, onSessionExpired, s
     }
     setIntakeReviews(current => {
       const selected = current.filter(item => {
-        const sameField = item.field === review.field && item.intakeYear === review.intakeYear
-          && item.intakeRow === review.intakeRow;
-        if (!sameField) return reviewMatchesDraft(item, proposed.draft);
+        const review = reviews.find(candidate => item.field === candidate.field && item.intakeYear === candidate.intakeYear
+          && item.intakeRow === candidate.intakeRow);
+        if (!review) return reviewMatchesDraft(item, proposed.draft);
         if (item.value !== review.value && item.field !== "SHARED_USER") return false;
         return item.documentId !== review.documentId || item.batch !== review.batch || item.item !== review.item;
       });
-      selected.push(review);
+      selected.push(...reviews);
       const scoped = scopedIntakeSuggestions(proposed.draft, suggestions);
       return [...selected, ...proposed.reviews].filter((item, index, all) =>
         (!identifierChanged || item.intakeYear || scoped.some(option =>
@@ -216,7 +238,7 @@ export function AppraisalWorkspace({ busy, notice, onLogout, onSessionExpired, s
       const key = intakeReviewFields[review.field];
       if (key && autoFilledFields.current.has(review.field) && reviewMatchesDraft(review, next) && !intakeReviews.some(other =>
         other.documentId !== documentId && other.field === review.field && reviewMatchesDraft(other, next))) {
-        next[key] = "";
+        clearIntakeField(next, review.field);
       }
     }
     dispatch({ type: "DRAFT", draft: next });
@@ -317,16 +339,16 @@ export function AppraisalWorkspace({ busy, notice, onLogout, onSessionExpired, s
     }
     if (!intakeCoordinate && !intakeRaw && coordinateTables.length) {
       const [first] = coordinateTables;
-      const key = JSON.stringify([first.table.points, first.table.crsText]);
-      if (coordinateTables.every(item => JSON.stringify([item.table.points, item.table.crsText]) === key)) {
+      const key = JSON.stringify([intakeCoordinateText(first.table), first.table.crsText]);
+      if (coordinateTables.every(item => JSON.stringify([intakeCoordinateText(item.table), item.table.crsText]) === key)) {
         setIntakeCoordinate(first);
-        setIntakeRaw(first.table.points.map(point => point.join(" ")).join("\n"));
+        setIntakeRaw(intakeCoordinateText(first.table));
       }
     }
     dispatch({ type: "COORDINATES" });
   }
 
-  async function saveIntake(coordinates: CoordinateInput | null) {
+  async function saveIntake(text: string) {
     if (intakeSave.current || workflow.stage !== "COORDINATE_REVIEW") return;
     setIntakeError("");
     let form: CaseForm;
@@ -341,29 +363,38 @@ export function AppraisalWorkspace({ busy, notice, onLogout, onSessionExpired, s
     intakeSave.current = abort;
     setIntakePending(true);
     try {
-      form.resumeStep = coordinates ? "WORKSPACE" : "COORDINATE_REVIEW";
-      form.coordinateDraft = coordinates ? null : intakeRaw.trim() || null;
       const previous = intakeCase ?? mapIntake;
-      form.coordinates = coordinates ?? previous?.coordinates ?? null;
-      if (coordinates && intakeCase?.coordinates && coordinateKey(coordinates) === coordinateKey(intakeCase.coordinates)) {
-        form.coordinates = intakeCase.coordinates;
+      const validated = previous?.coordinates;
+      if (validated && JSON.stringify(parseCoordinatePoints(text)) !== JSON.stringify(validated.points)) {
+        setIntakeError("Hồ sơ đã có ranh. Hãy thay đổi tọa độ trong mục Xác định thửa để kiểm tra lại ranh.");
+        return;
       }
-      form.activeMapVersionId = coordinates?.datasetVersionId ?? previous?.activeMapVersionId ?? null;
+      // The map still has to establish the CRS and validate the geometry.
+      form.resumeStep = validated ? "WORKSPACE" : "COORDINATE_REVIEW";
+      form.coordinateDraft = validated ? null : text;
+      form.coordinates = validated ? {
+        datasetVersionId: validated.datasetVersionId, srid: validated.srid, axisOrder: validated.axisOrder,
+        points: validated.points, sourceRegionId: validated.sourceRegionId,
+      } : null;
+      form.activeMapVersionId = previous?.activeMapVersionId ?? null;
       form.selectedParcelVersionId = previous?.selectedParcelVersionId ?? null;
-      form.status = coordinates ? "IN_PROGRESS" : intakeCase?.status ?? "DRAFT";
+      form.status = "IN_PROGRESS";
       const existing = intakeCase?.declarations;
       for (const field of declarationFields) {
         const value = form.declarations?.[field.key]?.value;
         const old = existing?.[field.key];
         if (!old || !form.declarations) continue;
+        if (!value && (field.key === "LAND_TYPE" || field.key === "DECLARED_AREA_M2")) {
+          form.declarations[field.key] = null;
+          continue;
+        }
         if (!value || value === old.value) delete form.declarations[field.key];
       }
-      const reviews = linkedIntakeReviews(intakeReviews, workflow.draft);
-      if (coordinates && intakeCoordinate) {
-        const original = intakeCoordinate.table.points.map(point => point.map(value => Number(value.replace(",", "."))));
-        if (JSON.stringify(original) === JSON.stringify(coordinates.points)) {
-          reviews.push({ ...intakeCoordinate.review, value: "Tọa độ đã đối chiếu" });
-        }
+      const stored = intakeCase && draftFromCase(intakeCase);
+      const reviews = linkedIntakeReviews(intakeReviews, workflow.draft).filter(review =>
+        !stored || !review.sourceRevision || !reviewMatchesDraft(review, stored));
+      if (!validated && intakeCoordinate && matchesCoordinateTable(intakeCoordinate.table, text)) {
+        reviews.push({ ...intakeCoordinate.review, value: "Tọa độ đã đối chiếu" });
       }
       let sessionToSave = intakeSession;
       if (!sessionToSave && reviews.some(review => review.sourceRevision !== undefined)) {
@@ -377,22 +408,15 @@ export function AppraisalWorkspace({ busy, notice, onLogout, onSessionExpired, s
       if (abort.signal.aborted) return;
       setCaseUrl(created.id, Boolean(intakeCase));
       setIntakeCase(created);
-      setIntakeSession(null);
-      setIntakeReviews(prefillIntake(workflow.draft, intakeSuggestions(created.reviewDocuments ?? [])).reviews);
-      setIntakeCoordinate(null);
-      setIntakeSource(null);
-      setIntakeEvidenceOpen(false);
-      if (coordinates) {
-        setIntakeRaw("");
-        setMapIntake(null);
-        dispatch({ type: "SAVED", id: created.id, analyze: true });
-      } else {
-        dispatch({ type: "SAVED", id: created.id, analyze: false });
-      }
+      resetIntakeSources();
+      setMapIntake(null);
+      dispatch({ type: "SAVED", id: created.id, analyze: false });
     } catch (error) {
       if (abort.signal.aborted) return;
       if (isExpiredSession(error)) onSessionExpired();
-      else setIntakeError(requestError(error));
+      else if (error instanceof CoreApiError && error.status === 503 && intakeSession) {
+        setIntakeError("Chưa lưu được hồ sơ. Kiểm tra dịch vụ và thư mục lưu PDF (HLAS_DOCUMENT_STORAGE_ROOT) rồi thử lại.");
+      } else setIntakeError(requestError(error));
     } finally {
       if (intakeSave.current === abort) {
         intakeSave.current = null;
@@ -403,15 +427,12 @@ export function AppraisalWorkspace({ busy, notice, onLogout, onSessionExpired, s
 
   const documentsVisible = workflow.stage === "DOCUMENT_UPLOAD" || workflow.stage === "DOCUMENT_EXTRACTION";
   const extracting = workflow.stage === "DOCUMENT_EXTRACTION";
-  const canReviewDocuments = Boolean(intakeSession?.documents.some(item => item.completedPages > 0));
+  const canReviewDocuments = Boolean(intakeSession?.documents.length && intakeSession.documents.every(item => item.pageCount > 0));
 
   function showIntakeForm(session: WorkingSession) {
     const base = { ...workflow.draft };
     const previousAuto = new Set(autoFilledFields.current);
-    for (const field of previousAuto) {
-      const key = intakeReviewFields[field];
-      if (key) base[key] = "";
-    }
+    for (const field of previousAuto) clearIntakeField(base, field);
     const proposed = prefillIntake(base, intakeSuggestions([...intakeCase?.reviewDocuments ?? [], ...session.documents]));
     autoFilledFields.current.clear();
     for (const review of proposed.reviews) {
@@ -430,23 +451,30 @@ export function AppraisalWorkspace({ busy, notice, onLogout, onSessionExpired, s
   }
   const analyzing = workflow.stage === "SPATIAL_ANALYSIS";
   const mapVisible = analyzing || workflow.stage === "MAP_EXPLORE" || workflow.stage === "APPRAISAL_WORKSPACE";
+  const mapBehindDialog = documentsVisible || workflow.stage === "FIELD_REVIEW"
+    || workflow.stage === "COORDINATE_REVIEW" || workflow.stage === "CASE_LIBRARY";
   return (
     <main className="core-workspace atlas-workspace" data-theme={dark ? "dark" : "light"}
       onKeyDown={event => {
         if (event.key === "Escape" && !event.defaultPrevented && !mapVisible && !intakePending && !extracting
             && !intakeEvidenceOpen) dispatch({ type: "CLOSE" });
       }}>
-      <div className="intake-map-shell" inert={!mapVisible}>
+      <div className="intake-map-shell" data-dialog-backdrop={mapBehindDialog} inert={!mapVisible}>
         <header className="atlas-brand atlas-surface">
           <span className="atlas-logo"><AtlasIcon name="logo" /></span>
-          <span><strong>HLAS</strong><small>Thẩm định địa chính</small></span>
-          <details className="atlas-account">
-            <summary aria-label="Tài khoản">•••</summary>
-            <div className="rebuild-account-menu">
-              <button type="button" onClick={() => dispatch({ type: "WELCOME" })}>Hướng dẫn bắt đầu</button>
-              <button type="button" disabled={busy} onClick={onLogout}>Đăng xuất</button>
-            </div>
-          </details>
+          <span><strong>HLAS</strong><small>Hà An · Quảng Yên</small></span>
+          <div className="atlas-brand-actions">
+            <button type="button" onClick={() => dispatch({ type: "WELCOME" })}><AtlasIcon name="arrival" />Trợ lý</button>
+            <button type="button" onClick={() => dispatch({ type: "LIBRARY" })}><AtlasIcon name="cases" />Hồ sơ</button>
+            <details className="atlas-account">
+              <summary aria-label="Tài khoản"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7">
+                <circle cx="12" cy="8" r="3" /><path d="M5 20v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2" />
+              </svg></summary>
+              <div className="rebuild-account-menu">
+                <button type="button" disabled={busy} onClick={onLogout}>Đăng xuất</button>
+              </div>
+            </details>
+          </div>
         </header>
         {notice && <p role="status" className="atlas-notice atlas-surface">{notice}</p>}
         <CaseRoute key={workflow.caseId ?? "draft"} id={workflow.caseId}
@@ -458,63 +486,77 @@ export function AppraisalWorkspace({ busy, notice, onLogout, onSessionExpired, s
           onSessionExpired={onSessionExpired} />
       </div>
       {workflow.stage === "EARTH_ARRIVAL" && <EarthArrival onDone={() => dispatch({ type: "WELCOME" })} />}
-      {workflow.stage === "WELCOME" && <WorkspaceWelcome onClose={explore}
-        onStart={startIntake} onFind={() => dispatch({ type: "LIBRARY" })} />}
-      {workflow.stage === "INTAKE_METHOD" && <IntakeMethod onBack={() => dispatch({ type: "BACK" })}
-        onManual={() => dispatch({ type: "MANUAL" })} onPdf={() => dispatch({ type: "PDF" })} />}
-      {documentsVisible && <section className="intake-scene" aria-labelledby="intake-pdf-title">
-        <div className="intake-content">
-          <button className="intake-back" type="button" disabled={extracting}
-            onClick={() => dispatch({ type: "BACK" })}>Quay lại</button>
-          <h1 id="intake-pdf-title">Tiếp nhận tài liệu PDF</h1>
-          <WorkingPdfPanel caseId={intakeCase?.id} session={intakeSession} onSession={setIntakeSession} current={{}}
-            uploadOnly onProcessed={showIntakeForm}
-            reviews={intakeReviews} onReview={confirmIntakeReview} onRemove={removeIntakePdf}
-            onCoordinates={(table, review) => {
-              setIntakeCoordinate({ table, review });
-              setIntakeRaw(table.points.map(point => point.join(" ")).join("\n"));
-            }}
-            onSourcePreview={openIntakeSource} onSessionExpired={onSessionExpired} disabled={intakePending}
-            onBusy={busy => dispatch({ type: "DOCUMENT_BUSY", busy })} />
-          {!extracting && canReviewDocuments && intakeSession &&
-            <button type="button" onClick={() => showIntakeForm(intakeSession)}>Kiểm tra biểu mẫu</button>}
-        </div>
-      </section>}
+      {(workflow.stage === "WELCOME" || workflow.stage === "INTAKE_METHOD") &&
+        <WorkspaceWelcome key={workflow.stage} onClose={explore} onLogout={onLogout} busy={busy} notice={notice ?? ""}
+          onStart={startIntake} onFind={() => dispatch({ type: "LIBRARY" })}
+          intake={workflow.stage === "INTAKE_METHOD" ? {
+            onManual: () => dispatch({ type: "MANUAL" }),
+            onPdf: () => dispatch({ type: "PDF" }),
+            onBack: () => dispatch({ type: "BACK" }),
+          } : undefined} />}
+      {documentsVisible && <div className="intake-overlay">
+        <section className="intake-dialog intake-upload-content" role="dialog" aria-modal="true" aria-labelledby="intake-pdf-title">
+          <header className="intake-dialog-header">
+            <h1 id="intake-pdf-title">Tiếp nhận tài liệu PDF</h1>
+            <button type="button" className="intake-dialog-close" aria-label="Đóng tiếp nhận tài liệu" disabled={extracting}
+              onClick={() => dispatch({ type: "BACK" })}><AtlasIcon name="close" /></button>
+          </header>
+          <div className="intake-dialog-body">
+            <IntakeSteps current={1} />
+            <WorkingPdfPanel caseId={intakeCase?.id} session={intakeSession} onSession={setIntakeSession} current={{}}
+              uploadOnly onProcessed={showIntakeForm}
+              reviews={intakeReviews} onReview={confirmIntakeReview} onRemove={removeIntakePdf}
+              onCoordinates={(table, review) => {
+                setIntakeCoordinate({ table, review });
+                setIntakeRaw(intakeCoordinateText(table));
+              }}
+              onSourcePreview={openIntakeSource} onSessionExpired={onSessionExpired} disabled={intakePending}
+              onBusy={busy => dispatch({ type: "DOCUMENT_BUSY", busy })} />
+          </div>
+          <footer className="intake-dialog-footer intake-actions">
+            <button className="intake-back" type="button" disabled={extracting}
+              onClick={() => dispatch({ type: "BACK" })}>Quay lại</button>
+            <button className="core-primary" type="button" disabled={extracting || !canReviewDocuments || !intakeSession}
+              onClick={() => { if (intakeSession) showIntakeForm(intakeSession); }}>Tiếp tục nhập thông tin</button>
+          </footer>
+        </section>
+      </div>}
       {workflow.stage === "FIELD_REVIEW" && <AppraisalIntake draft={workflow.draft} error={intakeError}
         pending={intakePending} onDraft={updateIntakeDraft} reviews={intakeReviews} onEvidence={openIntakeReview}
         suggestions={scopedIntakeSuggestions(workflow.draft, suggestions)} onSelect={confirmIntakeReview}
+        onSelectParcelPair={([sheet, parcel]) => confirmIntakeReviews([sheet.review, parcel.review])}
         onBack={() => { setIntakeError(""); dispatch({ type: "BACK" }); }} onSave={nextIntakeStep} />}
       {workflow.stage === "COORDINATE_REVIEW" && <IntakeCoordinateReview key={intakeCoordinate
         ? [intakeCoordinate.review.documentId, intakeCoordinate.review.batch, intakeCoordinate.review.item].join(":") : "manual"} raw={intakeRaw} onRaw={setIntakeRaw}
         tables={coordinateTables} selected={intakeCoordinate?.review}
         onSelect={selected => {
           setIntakeCoordinate(selected);
-          setIntakeRaw(selected.table.points.map(point => point.join(" ")).join("\n"));
+          setIntakeRaw(intakeCoordinateText(selected.table));
         }}
         hasPdfTable={Boolean(intakeCoordinate)} expectedPoints={intakeCoordinate?.table.expectedPointCount ?? undefined}
         pending={intakePending} saveError={intakeError}
-        onPreviewOriginal={rowBounds => {
+        onPreviewOriginal={() => {
           const found = reviewDocuments.find(item => item.id === intakeCoordinate?.review.documentId
             && item.sourceRevision === intakeCoordinate?.review.sourceRevision);
           const evidence = intakeCoordinate?.table.evidence;
           const source = found ? intakePdfSource(found) : null;
           if (source && evidence?.locatorType === "PDF_REGION") openIntakeSource({
-            ...source, page: evidence.locator.page, bbox: rowBounds ?? evidence.locator.bbox ?? null,
+            ...source, page: evidence.locator.page, bbox: evidence.locator.bbox ?? null, initialZoom: 2.2,
           });
         }} onBack={() => dispatch({ type: "BACK" })}
-        onSave={coordinates => void saveIntake(coordinates)} onSessionExpired={onSessionExpired} />}
-      {workflow.stage === "COORDINATE_REVIEW" && intakeCase && <div className="intake-persist">
-        {intakeCase && intakeSources.length > 0 && <details className="resume-evidence">
-          <summary>Chứng cứ đã lưu</summary>
-          <ul>{intakeSources.filter(item => !item.previousEvidence).map(item => <li key={item.revision + ":" + item.regionId + ":" + item.field}>
-            <button type="button" onClick={() => openIntakeSource({
-              path: "/api/appraisal/cases/" + intakeCase.id + "/documents/" + item.documentId + "/content",
-              name: item.filename, page: item.locator.page, bbox: item.locator.bbox ?? null,
-            })}>{item.filename} · trang {item.locator.page}</button>
-          </li>)}</ul>
-        </details>}
-        {intakeCase && <button type="button" onClick={() => dispatch({ type: "LIBRARY" })}>Danh sách hồ sơ</button>}
-      </div>}
+        onSave={text => void saveIntake(text)}
+        savedEvidence={intakeCase && <div className="intake-persist">
+          {intakeSources.length > 0 && <details className="resume-evidence">
+            <summary>Chứng cứ đã lưu</summary>
+            <ul>{intakeSources.filter(item => !item.previousEvidence).map(item => <li key={item.revision + ":" + item.regionId + ":" + item.field}>
+              <button type="button" onClick={() => openIntakeSource({
+                path: "/api/appraisal/cases/" + intakeCase.id + "/documents/" + item.documentId + "/content",
+                name: item.filename, page: item.locator.page, bbox: item.locator.bbox ?? null,
+              })}>{item.filename} · trang {item.locator.page}</button>
+            </li>)}</ul>
+          </details>}
+          <button type="button" disabled={intakePending} onClick={() => dispatch({ type: "LIBRARY" })}>Danh sách hồ sơ</button>
+        </div>} />}
       {intakeSource && <IntakeEvidenceDialog source={intakeSource} open={intakeEvidenceOpen}
         onClose={() => setIntakeEvidenceOpen(false)} onSessionExpired={onSessionExpired} />}
       {workflow.stage === "CASE_LIBRARY" && <AppraisalCaseList onOpen={goTo} onCreate={startIntake}
@@ -528,6 +570,31 @@ export function AppraisalWorkspace({ busy, notice, onLogout, onSessionExpired, s
         }} />}
     </main>
   );
+}
+
+function intakeCoordinateText(table: WorkingPdfBatch["coordinateTables"][number]) {
+  const points = table.rows?.length ? table.rows.map(row => [row.xRaw, row.yRaw]) : table.points;
+  return points.map(point => point.join("\t")).join("\n");
+}
+
+function matchesCoordinateTable(table: WorkingPdfBatch["coordinateTables"][number], text: string) {
+  if (table.rows?.some(row => !row.xRaw || !row.yRaw)) return false;
+  try {
+    return reviewedCoordinateText(intakeCoordinateText(table), table.expectedPointCount ?? undefined) === text;
+  } catch {
+    return false;
+  }
+}
+
+function coordinatesForMap(item: CaseDetail | null) {
+  if (item?.resumeStep !== "COORDINATE_REVIEW" || item.status !== "IN_PROGRESS"
+      || !item.coordinateDraft || item.coordinates) return "";
+  try {
+    return reviewedCoordinateText(item.coordinateDraft);
+  } catch {
+    // Older drafts may still contain incomplete rows.
+    return "";
+  }
 }
 
 type MapIntake = Pick<CaseForm, "coordinates" | "activeMapVersionId" | "selectedParcelVersionId">;
@@ -554,7 +621,7 @@ function CaseRoute({ id, freshCase, dark, onTheme, onOpenCases, onCreated, onBac
   const resumed = useRef(false);
 
   useEffect(() => {
-    if (!allowResume || resumed.current || !loaded?.resumeStep || loaded.resumeStep === "WORKSPACE") return;
+    if (!allowResume || resumed.current || !loaded?.resumeStep || loaded.resumeStep === "WORKSPACE" || coordinatesForMap(loaded)) return;
     resumed.current = true;
     onResume(loaded);
   }, [allowResume, loaded, onResume]);
@@ -668,7 +735,7 @@ function CaseEditor({ initial, dark, onTheme, onOpenCases, onCreated, onReload, 
   );
   const [cadPreviewRing, setCadPreviewRing] = useState<CadPoint[] | null>(null);
   const [cadOcrReview, setCadOcrReview] = useState<WorkingReview | null>(null);
-  const [cadText, setCadText] = useState("");
+  const [cadText, setCadText] = useState(() => coordinatesForMap(initial));
   const [cadAxisOptions, setCadAxisOptions] = useState<ReturnType<typeof cadCoordinateOptions>>([]);
   const [cadHeader, setCadHeader] = useState("");
   const [anchorLeft, setAnchorLeft] = useState<number>();
@@ -1253,7 +1320,7 @@ function CaseEditor({ initial, dark, onTheme, onOpenCases, onCreated, onReload, 
   }, [saved, onSessionExpired]);
 
   useEffect(() => {
-    if (cadRingEdited.current || cadRing || !saved || saved.coordinates) return;
+    if (cadRingEdited.current || cadRing || !saved || saved.coordinates || saved.coordinateDraft) return;
     const source = cadPilot?.sources.find(item => item.group === "CADASTRAL_2014");
     const review = reviewHistory.find(item => item.field === "COORDINATES" && !item.previousEvidence);
     if (!source?.tiles || !review?.confirmedValue.startsWith("CAD_NATIVE:")) return;
@@ -1414,7 +1481,10 @@ function CaseEditor({ initial, dark, onTheme, onOpenCases, onCreated, onReload, 
       setSaveState(declarations);
       return;
     }
-    const nextForm: CaseForm = { ...form, declarations, resumeStep: "WORKSPACE" };
+    const keepDraft = !form.coordinates && Boolean(form.coordinateDraft);
+    const nextForm: CaseForm = { ...form, declarations,
+      resumeStep: keepDraft ? "COORDINATE_REVIEW" : "WORKSPACE",
+      coordinateDraft: keepDraft ? form.coordinateDraft : null };
     const abort = new AbortController();
     saveRequest.current = abort;
     setSaveBusy(true);
@@ -1572,7 +1642,7 @@ function CaseEditor({ initial, dark, onTheme, onOpenCases, onCreated, onReload, 
       </section>
       <AtlasLayerPanel catalogue={groups} current={group} version={version} open={layersOpen} disabled={saveBusy}
         onBrowse={browse}
-        compactControls={cadPilot && <>
+        compactControls={cadPilot ? <>
           <button type="button" className="atlas-compact-map" aria-label="Địa chính 1997" title="Địa chính 1997"
             aria-pressed={mapMode === "SCAN"} onClick={openHistoricVectors}>
             <AtlasSourceGlyph code="CADASTRAL_1997" /><span>Địa chính 1997</span>
@@ -1583,7 +1653,7 @@ function CaseEditor({ initial, dark, onTheme, onOpenCases, onCreated, onReload, 
             <AtlasSourceGlyph code={source.group} />
             <span>{cadSources[source.group]}</span>
           </button>)}
-        </>}
+        </> : undefined}
         symbols={vector2014?.symbols} hiddenContext={hiddenContext}
         onToggleContext={kind => setHiddenContext(items => items.includes(kind) ? items.filter(item => item !== kind) : [...items, kind])}
         libraryControls={cadPilot || scans.length ? <>
@@ -1883,6 +1953,12 @@ function CaseEditor({ initial, dark, onTheme, onOpenCases, onCreated, onReload, 
                   })}>{item.value}</button> : item.value}</dd></div>;
             })}</dl>
             {saved.intake && <SavedIntakeDetails intake={saved.intake} />}
+            {saved.coordinateDraft && !form.coordinates && !cadRing && <div>
+              <p>Đã nhận {saved.coordinateDraft.split("\n").length} điểm tọa độ. Chưa dựng ranh.</p>
+              <button type="button" className="core-primary" onClick={() => openTask("coordinates")}>
+                Mở tọa độ trên bản đồ
+              </button>
+            </div>}
             {!readOnly && <button type="button" className="core-text-button" onClick={() => onEditIntake(saved)}>Chỉnh sửa thông tin tiếp nhận</button>}
           </section>}
           {saved && task === "case" && rightTab === "result" && <section aria-label="Kết quả hồ sơ">
@@ -1952,6 +2028,7 @@ function CaseEditor({ initial, dark, onTheme, onOpenCases, onCreated, onReload, 
               </>}
               {cadCoordinateError && <p role="alert">{cadCoordinateError}</p>}
             </form> : <ParcelPanel mode="coordinates" group={null} version={null} mapGroups={groups} selected={null} coordinates={form.coordinates}
+              coordinateDraft={form.coordinateDraft}
               coordinateSource={coordinateSource} readOnly={readOnly || saveBusy} onSelectParcel={selectParcel}
               onCoordinates={(input, geometry) => {
                 applyCoordinates(input, geometry);

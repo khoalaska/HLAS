@@ -10,6 +10,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import tools.jackson.databind.JsonNode;
@@ -32,6 +33,9 @@ final class AppraisalCaseDtos {
     record ParcelReference(@NotBlank @Size(max = 30) String sheetNumber,
                            @NotBlank @Size(max = 30) String parcelNumber) {}
 
+    record LandTypeArea(@NotBlank @Size(max = 255) String landType,
+                        @Pattern(regexp = "(?=.*[1-9])[0-9]{1,12}(?:\\.[0-9]{1,4})?") String areaM2) {}
+
     record IntakeDetails(
             @Size(max = 255) String applicantName,
             @Size(max = 500) String applicantAddress,
@@ -47,6 +51,7 @@ final class AppraisalCaseDtos {
             @Positive @Digits(integer = 12, fraction = 4) BigDecimal buildingAreaM2,
             @Positive Integer floors,
             @Size(max = 2000) String propertyDetails,
+            @Size(max = 50) List<@NotNull @Valid LandTypeArea> landTypes,
             @Valid PendingReview pendingReview) {}
 
     record PendingReview(

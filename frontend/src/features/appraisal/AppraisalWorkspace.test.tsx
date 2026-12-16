@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, expect, it, vi } from "vitest";
 import { AppraisalWorkspace } from "./AppraisalWorkspace";
 import { AppraisalIntake } from "./AppraisalIntake";
-import { draftFromCase, intakeFieldValues, intakeSuggestions, prefillIntake } from "./appraisalWorkflow";
+import { draftFromCase, intakeFieldValues, intakeLandTypeRows, intakeParcelPairs, intakeSuggestions, prefillIntake,
+  reviewMatchesDraft } from "./appraisalWorkflow";
 import type { WorkingPdf } from "../extraction/extractionApi";
 import { MapSwipeHandle } from "../gis/CadPilotMap";
 import type { CaseDetail, CaseForm, DeclarationChanges } from "./appraisalApi";
@@ -68,10 +69,11 @@ it("quay lại phương thức tiếp nhận giữ dữ liệu và không tạo 
   fireEvent.click(screen.getByRole("button", { name: "Bỏ qua giới thiệu" }));
   fireEvent.click(await screen.findByRole("button", { name: "Tiếp nhận hồ sơ mới" }));
   fireEvent.click(screen.getByRole("button", { name: "Nhập thông tin trực tiếp" }));
-  fireEvent.change(screen.getByLabelText("Tên hồ sơ"), { target: { value: "Hồ sơ nhập thủ công" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Họ và tên người đề nghị cấp giấy" }),
+    { target: { value: "Người nhập thủ công" } });
   fireEvent.click(screen.getByRole("button", { name: "Quay lại" }));
   fireEvent.click(screen.getByRole("button", { name: "Nhập thông tin trực tiếp" }));
-  expect(screen.getByDisplayValue("Hồ sơ nhập thủ công")).toBeTruthy();
+  expect(screen.getByDisplayValue("Người nhập thủ công")).toBeTruthy();
   expect(requests.mock.calls.some(([url]) => url.startsWith(base))).toBe(false);
 });
 
@@ -117,18 +119,19 @@ function fakeServer() {
   let stored: CaseDetail | null = null;
   const requests = vi.fn(async (url: string, options: RequestInit = {}) => {
     if (url === "/api/auth/csrf") return Response.json({ token: "fixture-csrf" });
-    if (url === "/api/maps" || url === base + "/" + id + "/documents") return Response.json([]);
+    if (url === "/api/maps") return Response.json([]);
+    if (url === base + "/" + id + "/documents" || url.endsWith("/review-history")) return Response.json([]);
     if (url.startsWith(base + "?")) return Response.json({ items: stored ? [stored] : [], nextCursor: null });
     if (url === base && options.method === "POST") {
       expect(new Headers(options.headers).get("X-CSRF-TOKEN")).toBe("fixture-csrf");
       const input = JSON.parse(String(options.body)) as CaseForm;
-      stored = { ...fixture, title: input.title, parcelNumber: input.parcelNumber, intake: input.intake };
+      stored = { ...fixture, ...input, revision: 1, coordinates: null, declarations: {} };
       return Response.json(stored, { status: 201 });
     }
     if (url === base + "/" + id && options.method === "PATCH" && stored) {
-      const input = JSON.parse(String(options.body)) as { title: string; revision: number };
+      const input = JSON.parse(String(options.body)) as CaseForm & { revision: number };
       if (input.revision !== stored.revision) return new Response(null, { status: 409 });
-      stored = { ...stored, title: input.title, revision: stored.revision + 1 };
+      stored = { ...stored, ...input, coordinates: null, declarations: {}, revision: stored.revision + 1 };
       return Response.json(stored);
     }
     if (url === base + "/" + id && stored) return Response.json(stored);
@@ -138,22 +141,31 @@ function fakeServer() {
   return requests;
 }
 
-it("creates a draft through the API, edits it, and reads it after a page reload", async () => {
+it("saves confirmed coordinate rows without a map source, then edits and reads the case after reload", async () => {
   const requests = fakeServer();
   const page = mount();
   fireEvent.click(await screen.findByRole("button", { name: "Danh sách hồ sơ" }));
   fireEvent.click(await screen.findByRole("button", { name: "Tạo hồ sơ" }));
   fireEvent.click(screen.getByRole("button", { name: "Nhập thông tin trực tiếp" }));
-  fireEvent.change(screen.getByLabelText("Tên hồ sơ"), { target: { value: "Hồ sơ kiểm thử" } });
-  fireEvent.change(screen.getByLabelText("Họ và tên người đăng ký"), { target: { value: "Người tổng hợp" } });
-  fireEvent.change(screen.getByLabelText("Số tờ ghi trên giấy"), { target: { value: "210" } });
-  fireEvent.change(screen.getByLabelText("Số thửa ghi trên giấy"), { target: { value: "50(1)" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Họ và tên người đề nghị cấp giấy" }), { target: { value: "Người tổng hợp" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Số tờ bản đồ" }), { target: { value: "210" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Số thửa đất" }), { target: { value: "50(1)" } });
   expect(screen.queryByRole("button", { name: "Thêm tờ/thửa 1997" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Lưu nháp" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Tiếp tục" }));
-  expect(await screen.findByRole("heading", { name: "Kiểm tra tọa độ và xác định ranh" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Lưu nháp và mở bản đồ" }));
-  expect(await screen.findByDisplayValue("Hồ sơ kiểm thử")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Tiếp tục xác nhận tọa độ/ }));
+  const review = within(await screen.findByRole("dialog", { name: "Kiểm tra tọa độ" }));
+  expect(review.queryByText("Thiết lập kiểm tra ranh")).toBeNull();
+  expect(review.getByRole("button", { name: "Quay lại biểu mẫu" })).toBeTruthy();
+  const confirm = review.getByRole("button", { name: "Xác nhận tọa độ" });
+  fireEvent.click(confirm);
+  expect(review.getByRole("status").textContent).toContain("ít nhất ba điểm");
+  expect(requests.mock.calls.some(([path, options]) => path === base && options?.method === "POST")).toBe(false);
+  const points = "105 20\n105.01 20\n105 20.010";
+  fireEvent.change(review.getByLabelText("Danh sách điểm góc"), { target: { value: "105 20\n105.0 20.00\n105 20.01" } });
+  fireEvent.click(confirm);
+  expect(review.getByRole("status").textContent).toContain("điểm trùng");
+  fireEvent.change(review.getByLabelText("Danh sách điểm góc"), { target: { value: "105 20\n105,01 20\n105 20.010\n105 20" } });
+  fireEvent.click(confirm);
   await screen.findByRole("heading", { name: "Hồ sơ đang thẩm định" });
   expect(new URLSearchParams(window.location.search).get("case")).toBe(id);
 
@@ -161,12 +173,141 @@ it("creates a draft through the API, edits it, and reads it after a page reload"
   fireEvent.change(screen.getByLabelText("Nội dung thẩm định"), { target: { value: "Đã sửa qua API" } });
   fireEvent.click(screen.getByRole("button", { name: "Lưu hồ sơ" }));
   await screen.findByText("Đã lưu hồ sơ.");
-  expect(requests.mock.calls.some(([path, options]) => path === base + "/" + id && options?.method === "PATCH")).toBe(true);
+  const update = requests.mock.calls.find(([path, options]) => path === base + "/" + id && options?.method === "PATCH");
+  expect(JSON.parse(String(update?.[1]?.body))).toMatchObject({ coordinateDraft: points, resumeStep: "COORDINATE_REVIEW" });
   page.unmount();
   mount();
   expect(await screen.findByDisplayValue("Đã sửa qua API")).toBeTruthy();
   const create = requests.mock.calls.find(([path, options]) => path === base && options?.method === "POST");
-  expect(JSON.parse(String(create?.[1]?.body))).toMatchObject({ sheetNumber: "210", parcelNumber: "50(1)" });
+  expect(JSON.parse(String(create?.[1]?.body))).toMatchObject({
+    sheetNumber: "210", parcelNumber: "50(1)", coordinates: null,
+    status: "IN_PROGRESS", resumeStep: "COORDINATE_REVIEW", coordinateDraft: points,
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Mở tọa độ trên bản đồ" }));
+  const target = within(await screen.findByRole("dialog", { name: "Xác định thửa" }));
+  expect(target.getByDisplayValue(points.replaceAll("\n", " "))).toBeTruthy();
+});
+
+async function openScannedRegistration(missingY = false, failFirstSave = false) {
+  const documentId = "bundle";
+  const rows = Array.from({ length: 22 }, (_, index) => ({
+    ordinal: index + 1, xRaw: (2300000 + index) + ".10",
+    yRaw: missingY && index === 7 ? "" : (400000 + index * index) + ".20", edgeRaw: null, bbox: null,
+  }));
+  const evidence = (page: number) => ({ method: "OCR" as const, excerpt: "Synthetic",
+    locatorType: "PDF_REGION" as const, locator: { v: 1 as const, page } });
+  const field = (key: "APPLICANT_NAME" | "LAND_TYPE" | "DECLARED_AREA_M2" | "LAND_ORIGIN" | "FIRST_USE", value: string) => ({
+    field: key, status: "PROPOSED" as const, candidates: [
+      { documentId, originalValue: value, normalizedValue: value, page: 1, evidence: evidence(1) },
+    ],
+  });
+  const document: WorkingPdf = {
+    id: documentId, name: "synthetic.pdf", pageCount: 2, completedPages: 2, batches: [{
+      documentId, revision: 3, pageCount: 2,
+      fields: [field("APPLICANT_NAME", "Nguyễn Văn Mẫu"), field("DECLARED_AREA_M2", "452"),
+        field("LAND_TYPE", "Đất ở 200 m2, đất trồng cây lâu năm 252 m2"),
+        field("LAND_ORIGIN", "Gia đình nhận chuyển nhượng."), field("FIRST_USE", "2001")],
+      pageReadings: [{ category: "REGISTRATION", page: 1, method: "OCR" }],
+      coordinateTables: [{ page: 2, crsText: null, evidence: evidence(2), rows, expectedPointCount: 22,
+        points: rows.filter(row => row.yRaw).map(row => [row.xRaw, row.yRaw]) }],
+    }],
+  };
+  const sessions = "/api/appraisal/working-sessions";
+  const session = (revision: number, documents: WorkingPdf[]) => ({ id: "test", revision, documents });
+  const save = sessions + "/test/save";
+  let stored: CaseDetail | null = null;
+  let attempts = 0;
+  const requests = vi.fn(async (url: string, options: RequestInit = {}) => {
+    if (url === "/api/auth/csrf") return Response.json({ token: "fixture-csrf" });
+    if (url === "/api/maps" || url.endsWith("/review-history") || url === base + "/" + id + "/documents") return Response.json([]);
+    if (url === "/api/map-library") return Response.json({ scans: [], sources: [
+      { group: "CADASTRAL_2014", extent: [400000, 2300000, 401000, 2301000], span: 200,
+        gridWest: 400000, gridNorth: 2301000, maxZoom: 2, revision: "v1-" + "a".repeat(64) },
+    ] });
+    if (url.startsWith(base + "?")) return Response.json({ items: [], nextCursor: null });
+    if (url === sessions) return Response.json(session(1, []));
+    if (url === sessions + "/test/documents") return Response.json({ documentId, duplicate: false,
+      session: session(2, [{ ...document, completedPages: 0, batches: [] }]) });
+    if (url === sessions + "/test/documents/bundle/next-batch?revision=2") return Response.json(session(3, [document]));
+    if (url === sessions + "/test/documents/bundle?revision=3" && options.method === "DELETE") return Response.json(session(4, []));
+    if (url === save && options.method === "POST") {
+      if (failFirstSave && attempts++ === 0) return new Response(null, { status: 503 });
+      const { form } = JSON.parse(String(options.body)) as { form: CaseForm };
+      stored = { ...fixture, ...form, coordinates: null, declarations: {}, revision: 2 };
+      return Response.json(stored);
+    }
+    if (url === base + "/" + id && stored) return Response.json(stored);
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal("fetch", requests);
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Danh sách hồ sơ" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Tạo hồ sơ" }));
+  fireEvent.click(screen.getByRole("button", { name: "Tải tài liệu PDF" }));
+  fireEvent.change(screen.getByLabelText(/Kéo thả PDF/), {
+    target: { files: [new File(["synthetic"], document.name, { type: "application/pdf" })] },
+  });
+  await screen.findByDisplayValue("Nguyễn Văn Mẫu");
+  return { requests, saves: () => requests.mock.calls.filter(([path]) => path === save)
+    .map(([, options]) => JSON.parse(String(options?.body)) as { form: CaseForm; reviews: { field: string }[]; sessionRevision: number }) };
+}
+
+it("transfers all 22 reviewed rows to CAD, preserving OCR links on retry and avoiding duplicate history calls", async () => {
+  const { requests, saves } = await openScannedRegistration(false, true);
+  expect(screen.getByDisplayValue("Gia đình nhận chuyển nhượng.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Tiếp tục xác nhận tọa độ/ }));
+  const confirm = screen.getByRole("button", { name: "Xác nhận tọa độ" });
+  fireEvent.click(confirm);
+  expect(await screen.findByText(/Chưa lưu được hồ sơ/)).toBeTruthy();
+  expect((screen.getByLabelText("Y điểm 22") as HTMLInputElement).value).toBe("400441.20");
+  fireEvent.click(confirm);
+  const next = await screen.findByRole("button", { name: "Mở tọa độ trên bản đồ" });
+  expect(saves()).toHaveLength(2);
+  const [failed, actual] = saves();
+  expect(actual).toEqual(failed);
+  expect(actual).toMatchObject({ sessionRevision: 3, form: {
+    status: "IN_PROGRESS", coordinates: null, declarations: { DECLARED_AREA_M2: { value: "452" } },
+    intake: { firstUse: null, landTypes: [{ landType: "Đất ở", areaM2: "200" },
+      { landType: "đất trồng cây lâu năm", areaM2: "252" }] },
+  } });
+  expect(actual.reviews).toContainEqual(expect.objectContaining({ field: "COORDINATES", documentId: "bundle", batch: 0, item: 0 }));
+  expect(requests.mock.calls.filter(([url]) => url.endsWith("/review-history"))).toHaveLength(1);
+  fireEvent.click(next);
+  const target = await screen.findByLabelText("Danh sách điểm CAD") as HTMLTextAreaElement;
+  const points = target.value.split("\n");
+  expect(points).toHaveLength(22);
+  expect(points[0]).toBe("2300000.10 400000.20");
+  expect(points[21]).toBe("2300021.10 400441.20");
+  expect(requests.mock.calls.some(([url]) => url.includes("planning-analysis"))).toBe(false);
+});
+
+it("blocks an incomplete OCR row and keeps the specialist's correction separate from the original evidence", async () => {
+  const { saves } = await openScannedRegistration(true);
+  fireEvent.click(screen.getByRole("button", { name: /Tiếp tục xác nhận tọa độ/ }));
+  const confirm = screen.getByRole("button", { name: "Xác nhận tọa độ" });
+  fireEvent.click(confirm);
+  expect(screen.getByText(/Dòng 8 còn thiếu tọa độ/)).toBeTruthy();
+  expect(saves()).toHaveLength(0);
+  fireEvent.change(screen.getByLabelText("Y điểm 8"), { target: { value: "400049,20" } });
+  fireEvent.click(confirm);
+  await screen.findByRole("button", { name: "Mở tọa độ trên bản đồ" });
+  const [actual] = saves();
+  expect(actual.form.coordinateDraft?.split("\n")[7]).toBe("2300007.10 400049.20");
+  expect(actual.reviews.some(item => item.field === "COORDINATES")).toBe(false);
+});
+
+it("removes suggestions and land rows when discarding a scanned file but keeps manual edits", async () => {
+  await openScannedRegistration();
+  fireEvent.change(screen.getByDisplayValue("Nguyễn Văn Mẫu"), { target: { value: "Đã sửa tay" } });
+  fireEvent.click(screen.getByRole("button", { name: "Quay lại" }));
+  fireEvent.click(screen.getByRole("button", { name: "Bỏ tệp synthetic.pdf" }));
+  await vi.waitFor(() => expect(screen.queryByText("Bỏ tệp synthetic.pdf")).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Đóng tiếp nhận tài liệu" }));
+  fireEvent.click(screen.getByRole("button", { name: "Nhập thông tin trực tiếp" }));
+  expect(screen.getByDisplayValue("Đã sửa tay")).toBeTruthy();
+  expect(screen.queryByDisplayValue("Đất ở")).toBeNull();
+  expect(screen.queryByDisplayValue("252")).toBeNull();
+  expect(screen.queryByDisplayValue("452")).toBeNull();
 });
 
 it("reports a concurrent edit, preserves the form and allows reloading", async () => {
@@ -750,8 +891,9 @@ it("shows one red conflict control per field and lists each competing value once
   const select = vi.fn();
   expect(intakeFieldValues("SHEET_NUMBER", suggestions)).toHaveLength(2);
   render(<AppraisalIntake draft={draftFromCase(fixture)} pending={false} error="" suggestions={suggestions} reviews={[]}
-    onDraft={vi.fn()} onBack={vi.fn()} onSave={vi.fn()} onEvidence={vi.fn()} onSelect={select} />);
-  const disclosure = screen.getByLabelText("Mâu thuẫn Số tờ ghi trên giấy");
+    onDraft={vi.fn()} onBack={vi.fn()} onSave={vi.fn()} onEvidence={vi.fn()} onSelect={select}
+    onSelectParcelPair={vi.fn()} />);
+  const disclosure = screen.getByLabelText("Mâu thuẫn Số tờ bản đồ");
   const group = disclosure.closest("details")!;
   expect(group.open).toBe(false);
   fireEvent.click(disclosure);
@@ -759,4 +901,155 @@ it("shows one red conflict control per field and lists each competing value once
   expect(within(group).getAllByRole("button", { name: /^211/ })).toHaveLength(1);
   fireEvent.click(within(group).getAllByRole("button", { name: "Chọn" })[1]);
   expect(select).toHaveBeenCalledWith(expect.objectContaining({ field: "SHEET_NUMBER", value: "211" }));
+});
+
+it("offers complete candidates with their source page and selects a pair together", () => {
+  function source(field: "SHEET_NUMBER" | "PARCEL_NUMBER", value: string, page: number, pageCategory: string) {
+    return {
+      review: { documentId: "bundle", batch: 0, item: page, field, value },
+      documentName: "Ho-so.pdf", page, originalValue: value, value, pageCategory,
+    };
+  }
+  const first = [source("SHEET_NUMBER", "08", 2, "REGISTRATION"), source("PARCEL_NUMBER", "125", 2, "REGISTRATION")];
+  const second = [source("SHEET_NUMBER", "09", 4, "REGISTRATION_FEE"), source("PARCEL_NUMBER", "117", 4, "REGISTRATION_FEE")];
+  const orphan = source("PARCEL_NUMBER", "77", 7, "REGISTRATION");
+  const draft = { ...draftFromCase(fixture), sheetNumber: "", parcelNumber: "" };
+  const proposals = [...first, ...second, orphan];
+  const selectPair = vi.fn();
+  const evidence = vi.fn();
+  expect(prefillIntake(draft, proposals).draft).toMatchObject({ sheetNumber: "", parcelNumber: "" });
+  render(<AppraisalIntake draft={draft} pending={false} error="" suggestions={proposals} reviews={[]}
+    onDraft={vi.fn()} onBack={vi.fn()} onSave={vi.fn()} onEvidence={evidence} onSelect={vi.fn()}
+    onSelectParcelPair={selectPair} />);
+  fireEvent.click(screen.getByRole("button", { name: /Tờ 09 · Thửa 117.*Trang 4/ }));
+  expect(evidence).toHaveBeenCalledWith(second[0].review);
+  fireEvent.click(screen.getAllByRole("button", { name: "Chọn cặp" })[1]);
+  expect(selectPair).toHaveBeenCalledWith(second);
+  expect(screen.queryByText("Thửa 77", { exact: false })).toBeNull();
+  const samePage = [
+    { ...first[0], bounds: [0.1, 0.3, 0.2, 0.32] }, { ...first[1], bounds: [0.3, 0.3, 0.4, 0.32] },
+    { ...second[0], page: 2, bounds: [0.1, 0.4, 0.2, 0.42] },
+    { ...second[1], page: 2, bounds: [0.3, 0.4, 0.4, 0.42] },
+  ];
+  expect(intakeParcelPairs(samePage).map(([sheet, parcel]) => [sheet.value, parcel.value])).toEqual([
+    ["08", "125"], ["09", "117"],
+  ]);
+  expect(intakeParcelPairs(samePage.map(option => ({ ...option, bounds: null })))).toEqual([]);
+});
+
+it("fills a single verified registration page even when two survey pages disagree on the parcel", () => {
+  const candidate = (field: "SHEET_NUMBER" | "PARCEL_NUMBER" | "PARCEL_ADDRESS" | "DECLARED_AREA_M2" | "LAND_ORIGIN",
+    value: string, page: number, pageCategory: string) => ({
+    review: { documentId: "bundle", batch: 0, item: page, field, value },
+    documentName: "Ho-so.pdf", page, pageCategory, originalValue: value, value,
+  });
+  const proposals = [
+    candidate("PARCEL_ADDRESS", "Địa chỉ trong đơn", 1, "REGISTRATION"),
+    candidate("DECLARED_AREA_M2", "452", 1, "REGISTRATION"),
+    candidate("LAND_ORIGIN", "Gia đình nhận chuyển nhượng.", 1, "REGISTRATION"),
+    candidate("SHEET_NUMBER", "08", 4, "MEASUREMENT"), candidate("PARCEL_NUMBER", "125", 4, "MEASUREMENT"),
+    candidate("SHEET_NUMBER", "09", 6, "MAP_EXTRACT"), candidate("PARCEL_NUMBER", "117", 6, "MAP_EXTRACT"),
+    candidate("DECLARED_AREA_M2", "999", 6, "MAP_EXTRACT"),
+  ];
+  const draft = { ...draftFromCase(fixture), sheetNumber: "", parcelNumber: "" };
+  const result = prefillIntake(draft, proposals);
+  expect(result.draft).toMatchObject({
+    parcelAddress: "Địa chỉ trong đơn", declaredArea: "452", landOrigin: "Gia đình nhận chuyển nhượng.",
+    sheetNumber: "", parcelNumber: "",
+  });
+  expect(result.reviews.map(review => review.item)).toEqual([1, 1, 1]);
+  const registration = proposals.filter(option => option.pageCategory === "REGISTRATION");
+  const loneParcel = candidate("PARCEL_NUMBER", "53", 1, "REGISTRATION");
+  expect(prefillIntake(draft, [...registration, loneParcel]).draft).toMatchObject({
+    sheetNumber: "", parcelNumber: "53", parcelAddress: "Địa chỉ trong đơn",
+  });
+  expect(prefillIntake(draft, [...proposals, loneParcel]).draft.parcelNumber).toBe("");
+
+  render(<AppraisalIntake draft={result.draft} pending={false} error="" suggestions={proposals} reviews={result.reviews}
+    onDraft={vi.fn()} onBack={vi.fn()} onSave={vi.fn()} onEvidence={vi.fn()} onSelect={vi.fn()} onSelectParcelPair={vi.fn()} />);
+  expect(screen.getByRole("textbox", { name: "Địa chỉ thửa đất" })).toHaveProperty("value", "Địa chỉ trong đơn");
+  expect(screen.getByRole("textbox", { name: "Tổng diện tích (m²)" })).toHaveProperty("value", "452");
+  expect(screen.getByRole("textbox", { name: "Số thửa đất" })).toHaveProperty("value", "");
+});
+
+it("prefills the full land origin from the registration form and retains the source", () => {
+  const history = "Trong quá trình sử dụng, gia đình tiếp tục trồng cây.";
+  const origin = ("Gia đình nhận chuyển nhượng theo hồ sơ và sử dụng đất từ năm 2004. ").repeat(5) + history;
+  const documentId = "fixture-registration";
+  const document: WorkingPdf = {
+    id: documentId, name: "Đơn đăng ký.pdf", pageCount: 2, completedPages: 2,
+    batches: [{
+      documentId, revision: 1, pageCount: 2, coordinateTables: [],
+      pageReadings: [
+        { page: 1, category: "REGISTRATION", method: "OCR" },
+        { page: 2, category: "LAND_ORIGIN", method: "OCR" },
+      ],
+      fields: [{
+        field: "LAND_ORIGIN", status: "PROPOSED", candidates: [
+          { documentId, page: 1, originalValue: origin, normalizedValue: origin,
+            evidence: { method: "OCR", excerpt: origin, locatorType: "PDF_REGION", locator: { v: 1, page: 1 } } },
+          { documentId, page: 2, originalValue: "Biên bản riêng.", normalizedValue: "Biên bản riêng.",
+            evidence: { method: "OCR", excerpt: "Biên bản riêng.", locatorType: "PDF_REGION", locator: { v: 1, page: 2 } } },
+        ],
+      }, {
+        field: "LAND_HISTORY", status: "PROPOSED", candidates: [
+          { documentId, page: 1, originalValue: history, normalizedValue: history,
+            evidence: { method: "OCR", excerpt: history, locatorType: "PDF_REGION", locator: { v: 1, page: 1 } } },
+        ],
+      }],
+    }],
+  };
+  const draft = draftFromCase(fixture);
+  const suggestions = intakeSuggestions([document]);
+  const result = prefillIntake(draft, suggestions);
+  expect(result.draft.landOrigin).toBe(origin);
+  expect(result.draft.landHistory).toBe("");
+  expect(result.reviews).toEqual([{ documentId, batch: 0, item: 0, field: "LAND_ORIGIN", value: origin }]);
+  expect(prefillIntake(draft, suggestions.filter(item => item.page === 2)).draft.landOrigin).toBe("");
+  expect(prefillIntake({ ...draft, landOrigin: "Đã nhập tay" }, suggestions).draft.landOrigin).toBe("Đã nhập tay");
+
+  render(<AppraisalIntake draft={result.draft} pending={false} error="" suggestions={suggestions} reviews={result.reviews}
+    onDraft={vi.fn()} onBack={vi.fn()} onSave={vi.fn()} onEvidence={vi.fn()} onSelect={vi.fn()} onSelectParcelPair={vi.fn()} />);
+  expect(screen.getByRole("textbox", { name: "Nguồn gốc sử dụng đất" })).toHaveProperty("value", origin);
+  expect(screen.getByRole("button", { name: "Mở chứng cứ Nguồn gốc sử dụng đất" })).toBeTruthy();
+});
+
+it("prefills the registration total and separate land rows, preserving source and manual entries", () => {
+  const source = (field: "LAND_TYPE" | "DECLARED_AREA_M2" | "LAND_HISTORY", value: string, pageCategory: string) => ({
+    review: { documentId: "bundle", batch: 0, item: 0, field, value },
+    documentName: "Ho-so.pdf", page: pageCategory === "REGISTRATION" ? 2 : 5, originalValue: value, value, pageCategory,
+  });
+  const landType = source("LAND_TYPE", "Đất ở 200 m2, đất trồng cây lâu năm 252 m?", "REGISTRATION");
+  const proposals = [landType, source("DECLARED_AREA_M2", "452", "REGISTRATION"),
+    source("DECLARED_AREA_M2", "430", "REGISTRATION_FEE"),
+    source("LAND_HISTORY", "Đã xây nhà cấp 4.", "REGISTRATION")];
+  const draft = { ...draftFromCase(fixture), landType: "", declaredArea: "", landTypeRows: [] };
+  const result = prefillIntake(draft, proposals);
+  expect(result.draft).toMatchObject({ declaredArea: "452", landHistory: "Đã xây nhà cấp 4." });
+  expect(intakeLandTypeRows(result.draft)).toEqual([
+    { landType: "Đất ở", areaM2: "200" }, { landType: "đất trồng cây lâu năm", areaM2: "252" },
+  ]);
+  expect(result.reviews).toContainEqual(landType.review);
+  expect(reviewMatchesDraft(landType.review, result.draft)).toBe(true);
+  expect(prefillIntake({ ...draft, landType: "Đã nhập tay" }, proposals).draft.landType).toBe("Đã nhập tay");
+  expect(intakeLandTypeRows(prefillIntake(draft, [source("LAND_TYPE", "đất trồng lúa (LUC)", "REGISTRATION")]).draft))
+    .toEqual([{ landType: "đất trồng lúa (LUC)", areaM2: null }]);
+});
+
+it.each([
+  "200m2 Đất ở tại đô thị và 477,2m? Đất nuôi trồng thủy sản, từ thời GIẾN nes",
+  "Đất ở đô thị 200 m²; 477.2 m^2 Đất nuôi trồng thủy sản",
+])("pairs each land type with its area regardless of the order of the OCR text", value => {
+  const draft = { ...draftFromCase(fixture), landType: "", declaredArea: "677.2", landTypeRows: [] };
+  const suggestion = {
+    review: { documentId: "bundle", batch: 0, item: 0, field: "LAND_TYPE" as const, value },
+    documentName: "Ho-so.pdf", page: 1, originalValue: value, value, pageCategory: "REGISTRATION",
+  };
+  const result = prefillIntake(draft, [suggestion]);
+  expect(result.draft.declaredArea).toBe("677.2");
+  expect(intakeLandTypeRows(result.draft)).toEqual([
+    { landType: "Đất ở đô thị", areaM2: "200" },
+    { landType: "Đất nuôi trồng thủy sản", areaM2: "477.2" },
+  ]);
+  expect(result.reviews).toContainEqual(suggestion.review);
 });

@@ -60,3 +60,22 @@ export function parseCoordinatePoints(text: string, limit = 2000): [number, numb
   if (points.length > 3 && points[0][0] === last[0] && points[0][1] === last[1]) points.pop();
   return points;
 }
+
+// Keep the source precision and column order until the map can validate the CRS.
+export function reviewedCoordinateText(text: string, expectedPoints?: number): string {
+  const points = parseCoordinatePoints(text);
+  if (new Set(points.map(point => point.join(","))).size !== points.length) {
+    throw new Error("Bảng có điểm trùng. Đối chiếu lại các dòng trước khi xác nhận.");
+  }
+  if (expectedPoints !== undefined && expectedPoints !== points.length) {
+    throw new Error("Bảng có " + points.length + " điểm, cần " + expectedPoints + " điểm theo bảng gốc.");
+  }
+  const rows = text.split(/\r\n|\n|\r/).map(line => line.trim()).filter(Boolean).slice(0, points.length);
+  const draft = rows.map((row, index) => {
+    const fields = fieldsFor(row);
+    if (fields.some(cell => cell.length > 26)) throw new Error("Dòng " + (index + 1) + " có tọa độ dài quá 26 ký tự.");
+    return fields.map(cell => cell.replace(",", ".")).join(" ");
+  }).join("\n");
+  if (draft.length > 96000) throw new Error("Bảng tọa độ vượt giới hạn 96.000 ký tự.");
+  return draft;
+}

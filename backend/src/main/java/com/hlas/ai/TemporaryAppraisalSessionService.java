@@ -23,6 +23,7 @@ import java.util.function.Function;
 
 import jakarta.annotation.PreDestroy;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -44,6 +45,7 @@ public class TemporaryAppraisalSessionService {
     private static final Duration CACHE_TTL = Duration.ofMinutes(20);
 
     private final ExtractionWorkerProcess worker;
+    private final OllamaIntakeSuggestions intakeSuggestions;
     private final LinkedHashMap<BatchKey, CachedBatch> batchCache = new LinkedHashMap<>(32, .75f, true);
     private final Map<UUID, Session> sessions = new ConcurrentHashMap<>();
     private final Map<Path, Boolean> pendingDeletion = new ConcurrentHashMap<>();
@@ -53,8 +55,14 @@ public class TemporaryAppraisalSessionService {
         return thread;
     });
 
+    @Autowired
     TemporaryAppraisalSessionService(ExtractionWorkerProcess worker) {
+        this(worker, new OllamaIntakeSuggestions(Boolean.parseBoolean(System.getenv("HLAS_OLLAMA_INTAKE_ENABLED"))));
+    }
+
+    TemporaryAppraisalSessionService(ExtractionWorkerProcess worker, OllamaIntakeSuggestions intakeSuggestions) {
         this.worker = worker;
+        this.intakeSuggestions = intakeSuggestions;
         cleanup.scheduleWithFixedDelay(this::expire, 1, 1, TimeUnit.MINUTES);
     }
 
@@ -132,6 +140,8 @@ public class TemporaryAppraisalSessionService {
         Session session = owned(owner, id);
         Pdf pdf;
         LinkedHashSet<Integer> pages = new LinkedHashSet<>();
+        boolean useLocalModel = session.caseId == null && intakeSuggestions.enabled();
+        List<ExtractionDtos.Result> previous;
         synchronized (session) {
             requireEditable(session, revision);
             pdf = findPdf(session, documentId);
@@ -139,11 +149,16 @@ public class TemporaryAppraisalSessionService {
             int last = Math.min(pdf.completedPages + ExtractionService.MAX_PAGES, pdf.pageCount);
             if (pdf.pageCount == 0) last = 1;
             for (int page = pdf.completedPages + 1; page <= last; page++) pages.add(page);
+            previous = useLocalModel ? List.copyOf(pdf.batches) : List.of();
             session.busy = true;
         }
         try {
             // Công việc PDF chạy ngoài khóa phiên và trong tiến trình có giới hạn.
             var batch = readBatch(owner, pdf, pages, revision);
+            if (useLocalModel && pages.getLast() == batch.pageCount() && batch.pageCount() <= MAX_PAGES
+                    && (pdf.pageCount == 0 || pdf.pageCount == batch.pageCount())) {
+                batch = intakeSuggestions.enrich(previous, batch);
+            }
             synchronized (session) {
                 checkActive(session);
                 int pagesInOtherFiles = session.pdfs.values().stream()

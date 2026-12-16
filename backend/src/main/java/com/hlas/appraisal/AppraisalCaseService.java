@@ -2,6 +2,7 @@ package com.hlas.appraisal;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -52,6 +53,7 @@ class AppraisalCaseService {
     private static final int PAGE_SIZE = 30;
     private static final int MAX_DECLARATION_LENGTH = 255;
     private static final Pattern DECIMAL = Pattern.compile("[0-9]+(?:\\.[0-9]+)?");
+    private static final Pattern COORDINATE = Pattern.compile("[+-]?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)");
 
     private final AppraisalCaseRepository cases;
     private final MapService maps;
@@ -259,9 +261,34 @@ class AppraisalCaseService {
                     || input.resumeStep() == AppraisalCaseDtos.ResumeStep.WORKSPACE)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
+        if (input.resumeStep() == AppraisalCaseDtos.ResumeStep.COORDINATE_REVIEW
+                && input.status() == CaseStatus.IN_PROGRESS && input.coordinateDraft() != null) {
+            if (input.coordinates() != null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            validateReviewedPoints(input.coordinateDraft());
+        }
         return new SaveCase(title, trimmed(input.notes()), trimmed(input.sheetNumber()), trimmed(input.parcelNumber()),
                 input.status(), input.revision(), input.activeMapVersionId(), input.selectedParcelVersionId(),
                 input.coordinates(), input.declarations(), input.intake(), input.resumeStep(), input.coordinateDraft());
+    }
+
+    // These are ordered input pairs, not a georeferenced polygon.
+    private static void validateReviewedPoints(String text) {
+        String[] rows = text.split("\n", -1);
+        if (rows.length < 3 || rows.length > 2000) throw invalidPoints();
+        var seen = new HashSet<List<BigDecimal>>();
+        for (String row : rows) {
+            String[] pair = row.split(" ", -1);
+            if (pair.length != 2 || !seen.add(List.of(ordinate(pair[0]), ordinate(pair[1])))) throw invalidPoints();
+        }
+    }
+
+    private static BigDecimal ordinate(String value) {
+        if (value.length() > 26 || !COORDINATE.matcher(value).matches()) throw invalidPoints();
+        return new BigDecimal(value).stripTrailingZeros();
+    }
+
+    private static ResponseStatusException invalidPoints() {
+        return new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "Bảng tọa độ không hợp lệ.");
     }
 
     private String trimmed(String value) {
@@ -295,6 +322,7 @@ class AppraisalCaseService {
 
 @Service
 class WorkingCasePersistence {
+    private static final int MAX_LAND_ORIGIN_LENGTH = 3000;
     private final AppraisalCaseService cases;
     private final DocumentRepository documents;
     private final TemporaryAppraisalSessionService sessions;
@@ -342,11 +370,13 @@ class WorkingCasePersistence {
             throw invalid();
         }
         Map<String, List<ResolvedReview>> reviews = new java.util.LinkedHashMap<>();
+        Map<ArchivedSource, Uploaded> sources = new java.util.HashMap<>();
         for (ReviewInput decision : request.reviews()) {
             Uploaded source = decision.sourceRevision() == null
-                    ? uploaded.get(decision.documentId()) : archivedReviewSource(previous, decision);
-            boolean intakeReview = input.intake() != null && input.resumeStep() != null;
-            ResolvedReview resolved = resolve(owner, decision, source, intakeReview);
+                    ? uploaded.get(decision.documentId()) : sources.computeIfAbsent(
+                            new ArchivedSource(decision.documentId(), decision.sourceRevision()),
+                            key -> archivedReviewSource(previous, decision));
+            ResolvedReview resolved = resolve(owner, decision, source, input);
             String key = reviewField(decision);
             var field = reviews.computeIfAbsent(key, ignored -> new java.util.ArrayList<>());
             if (!key.startsWith("PARCELS_") && !"SHARED_USER".equals(key) && !field.isEmpty()
@@ -375,8 +405,9 @@ class WorkingCasePersistence {
                 .optional().orElseThrow(WorkingCasePersistence::invalid);
     }
 
-    private ResolvedReview resolve(UUID owner, ReviewInput decision, Uploaded item, boolean intakeReview) {
-        if (!"COORDINATES".equals(decision.field()) && decision.value().length() > 255) throw invalid();
+    private ResolvedReview resolve(UUID owner, ReviewInput decision, Uploaded item, SaveCase input) {
+        int maxLength = "LAND_ORIGIN".equals(decision.field()) ? MAX_LAND_ORIGIN_LENGTH : 255;
+        if (!"COORDINATES".equals(decision.field()) && decision.value().length() > maxLength) throw invalid();
         if (item == null) throw invalid();
         JsonNode batch = item.batches().path(decision.batch());
         JsonNode candidate = null;
@@ -391,17 +422,38 @@ class WorkingCasePersistence {
             }
         }
         if (candidate == null || !candidate.isObject()) throw invalid();
-        if (intakeReview && !"COORDINATES".equals(decision.field()) && !matchesIntakeSource(decision, candidate)) throw invalid();
+        if (input.intake() != null && input.resumeStep() != null && !"COORDINATES".equals(decision.field())
+                && !matchesIntakeSource(decision, candidate)) throw invalid();
+        if ("COORDINATES".equals(decision.field()) && input.coordinateDraft() != null
+                && !decision.value().startsWith("CAD_NATIVE:")) {
+            requireReviewedTable(input, candidate);
+        }
         JsonNode evidence = candidate.path("evidence");
         JsonNode locator = evidence.path("locator");
         if (!"PDF_REGION".equals(evidence.path("locatorType").asText())
                 || !locator.path("page").isIntegralNumber()
+                || locator.path("page").asInt() != candidate.path("page").asInt()
                 || locator.path("page").asInt() < 1
                 || locator.path("page").asInt() > batch.path("pageCount").asInt()) throw invalid();
         UUID region = documents.archivePdfRegion(item.archived(), owner, locator, evidence.path("method").asText());
         String original = "COORDINATES".equals(decision.field())
                 ? candidate.path("points").toString() : candidate.path("originalValue").asText();
         return new ResolvedReview(decision, item.archived(), region, original);
+    }
+
+    private static void requireReviewedTable(SaveCase input, JsonNode table) {
+        if (input.status() != CaseStatus.IN_PROGRESS || input.coordinates() != null
+                || input.resumeStep() != AppraisalCaseDtos.ResumeStep.COORDINATE_REVIEW) throw invalid();
+        String[] rows = input.coordinateDraft().split("\n", -1);
+        JsonNode points = table.path("points");
+        if (!points.isArray() || points.size() != rows.length
+                || table.path("expectedPointCount").isNumber() && table.path("expectedPointCount").asInt() != rows.length
+                || !table.path("rows").isEmpty() && table.path("rows").size() != rows.length) throw invalid();
+        for (int index = 0; index < rows.length; index++) {
+            JsonNode point = points.path(index);
+            String pair = point.path(0).asText() + " " + point.path(1).asText();
+            if (!rows[index].equals(pair.replace(',', '.'))) throw invalid();
+        }
     }
 
     private static boolean matchesIntakeSource(ReviewInput decision, JsonNode candidate) {
@@ -452,6 +504,7 @@ class WorkingCasePersistence {
                         validateNativeReview(value);
                         break;
                     }
+                    if (coordinates == null && input.coordinateDraft() != null) break;
                     if (coordinates == null) throw invalid();
                     coordinates = new CoordinateInput(coordinates.datasetVersionId(), coordinates.srid(),
                             coordinates.axisOrder(), coordinates.points(), review.region());
@@ -534,7 +587,7 @@ class WorkingCasePersistence {
         return switch (field) {
             case "SHEET_NUMBER" -> detail.sheetNumber();
             case "PARCEL_NUMBER" -> detail.parcelNumber();
-            case "COORDINATES" -> detail.coordinates() == null ? null : json.writeValueAsString(detail.coordinates().input());
+            case "COORDINATES" -> detail.coordinates() == null ? detail.coordinateDraft() : json.writeValueAsString(detail.coordinates().input());
             case "LAND_USER", "LAND_TYPE", "DECLARED_AREA_M2" -> {
                 Declaration declaration = detail.declarations().get(DeclarationField.valueOf(field));
                 yield declaration == null ? null : declaration.value();
@@ -594,7 +647,7 @@ class WorkingCasePersistence {
     }
 
     List<ReviewEvidence> history(UUID owner, UUID caseId) {
-        cases.get(owner, caseId);
+        documents.requireCase(caseId, owner);
         return jdbc.sql("""
                 SELECT review.case_revision, review.field_key, review.previous_value, review.confirmed_value,
                        source.original_name, link.document_id, link.source_region_id, region.locator,
@@ -653,7 +706,7 @@ class WorkingCasePersistence {
     }
 
     record Commit(UUID caseId, @Positive long sessionRevision, @NotNull @Valid SaveCase form,
-                  @NotNull @Size(max = 100) List<@Valid ReviewInput> reviews) {}
+                  @NotNull @Size(max = 100) List<@NotNull @Valid ReviewInput> reviews) {}
 
     record ReviewInput(@NotNull UUID documentId, @PositiveOrZero int batch, @PositiveOrZero int item,
                        @NotBlank @Size(max = 30) String field, @NotBlank @Size(max = 32768) String value,
@@ -662,6 +715,7 @@ class WorkingCasePersistence {
     record ReviewEvidence(long revision, String field, String previousValue, String confirmedValue,
                           String filename, UUID documentId, UUID regionId, JsonNode locator, boolean previousEvidence) {}
 
+    private record ArchivedSource(UUID documentId, long revision) {}
     private record Uploaded(ArchivedPdf archived, JsonNode batches) {}
     private record ResolvedReview(ReviewInput decision, ArchivedPdf archived, UUID region, String original) {}
 }
