@@ -1,7 +1,7 @@
 import type { CaseDetail, SavedDeclaration } from "../appraisal/appraisalApi";
 import type { CaseDocumentRegion } from "../document/CaseDocumentsPanel";
 import type { EvidenceSelection } from "../document/EvidenceViewer";
-import type { Parcel, ParcelAttribute, ParcelAttributes } from "../gis/mapApi";
+import type { Parcel, ParcelAttribute, ParcelAttributes, SurveyParcel } from "../gis/mapApi";
 
 export type ReconciliationStatus = "MATCH" | "MISMATCH" | "MISSING" | "UNVERIFIED";
 
@@ -28,7 +28,8 @@ export type HistoricalSource =
   };
 
 export interface ReconciliationInput {
-  caseDetail: CaseDetail;
+  caseDetail: Pick<CaseDetail, "id" | "revision" | "notes" | "sheetNumber" | "parcelNumber" | "declarations">;
+  surveySources?: Partial<Record<HistoricalPeriod, SurveyParcel>>;
   historicalSources?: Partial<Record<HistoricalPeriod, HistoricalSource>>;
   // Dùng phiên bản của định danh khai báo đã xác nhận.
   declaredIdentifierVersionId?: string;
@@ -40,6 +41,7 @@ export interface Comparison {
   status: ReconciliationStatus;
   evidence?: EvidenceSelection[];
   note?: string;
+  surveyField?: SurveyParcel["fields"][number];
   difference?: { squareMeters: number; percent: number | null };
 }
 
@@ -143,8 +145,16 @@ function compareAttribute(
   return { value, status: matches ? "MATCH" : "MISMATCH", evidence };
 }
 
+const surveyCodes = {
+  sheetNumber: ["REGISTER_SHEET_NUMBER"],
+  parcelNumber: ["REGISTER_PARCEL_NUMBER", "PARCEL_NUMBER"],
+  landUser: ["REGISTER_LAND_USER", "LAND_USER"],
+  landType: ["REGISTER_CURRENT_LAND_TYPE", "LAND_TYPE"],
+  ledgerArea: ["REGISTER_CURRENT_AREA_M2", "RECORDED_AREA"],
+} as const;
+
 export function reconcile(input: ReconciliationInput) {
-  const { caseDetail, historicalSources, declaredIdentifierVersionId, declaredLandTypeCodes } = input;
+  const { caseDetail, historicalSources, surveySources, declaredIdentifierVersionId, declaredLandTypeCodes } = input;
   const periods = historicalPeriods.map(period => {
     const supplied = historicalSources?.[period.code];
     const source = supplied?.caseId === caseDetail.id ? supplied : undefined;
@@ -162,7 +172,18 @@ export function reconcile(input: ReconciliationInput) {
     } else {
       declared = cleanText(caseDetail[field.key]);
     }
-    const comparisons = periods.map(({ source }): Comparison => {
+    const comparisons = periods.map(({ source, code }): Comparison => {
+      if (!source || source.correspondence === "UNVERIFIED") {
+        const parcel = surveySources?.[code];
+        if (parcel) {
+          const codes: readonly string[] = surveyCodes[field.key];
+          const surveyField = parcel.fields.find(item => codes.includes(item.code));
+          const value = surveyField?.value ?? (field.key === "sheetNumber" ? parcel.sheet
+            : field.key === "parcelNumber" ? parcel.parcel : null);
+          return { value, surveyField, status: value == null || declared == null ? "MISSING" : "UNVERIFIED",
+            note: value ? "Chưa xác minh liên hệ với hồ sơ." : undefined };
+        }
+      }
       if (!source) return { value: null, status: "MISSING", note: "Chưa có thửa tương ứng." };
       if (source.correspondence === "UNVERIFIED") {
         return { value: null, status: "UNVERIFIED", note: "Chưa xác minh thửa tương ứng." };

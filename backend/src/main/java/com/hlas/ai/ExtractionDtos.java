@@ -12,13 +12,47 @@ import tools.jackson.databind.JsonNode;
 final class ExtractionDtos {
     private ExtractionDtos() {}
 
-    enum Field { SHEET_NUMBER, PARCEL_NUMBER, LAND_USER, LAND_TYPE, DECLARED_AREA_M2 }
+    enum Field {
+        SHEET_NUMBER, PARCEL_NUMBER, LAND_USER, LAND_TYPE, DECLARED_AREA_M2,
+        APPLICANT_NAME, APPLICANT_ADDRESS, SHARED_USER, PARCEL_ADDRESS,
+        LAND_ORIGIN, FIRST_USE, LAND_HISTORY, DWELLING, STRUCTURES, BUILDING_AREA_M2, FLOORS, PROPERTY_DETAILS
+    }
     enum FindingStatus { PROPOSED, CONFLICT, UNDETERMINED }
     enum Method { PDF_TEXT, OCR }
     enum LocatorType { PDF_REGION, IMAGE_REGION }
 
     record Request(JsonNode pages, JsonNode revision) {}
-    record Result(UUID documentId, long revision, List<Finding> fields) {}
+    record Result(UUID documentId, long revision, List<Finding> fields, int pageCount,
+                  List<CoordinateTable> coordinateTables, List<PageReading> pageReadings) {
+        Result(UUID documentId, long revision, List<Finding> fields) {
+            this(documentId, revision, fields, 1, List.of(), List.of());
+        }
+
+        Result publicResult() {
+            return new Result(documentId, revision, fields, pageCount, coordinateTables,
+                    pageReadings.stream().map(page -> new PageReading(page.page(), page.category(), page.method(), null)).toList());
+        }
+
+        Result publicLegacyResult() {
+            return new Result(documentId, revision,
+                    fields.stream().filter(finding -> switch (finding.field()) {
+                        case SHEET_NUMBER, PARCEL_NUMBER, LAND_USER, LAND_TYPE, DECLARED_AREA_M2 -> true;
+                        default -> false;
+                    }).toList(), pageCount, coordinateTables, publicResult().pageReadings());
+        }
+    }
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record PageReading(int page, String category, Method method, String originalText) {}
+    record CoordinateTable(int page, List<List<String>> points, String crsText, Evidence evidence,
+                           Integer expectedPointCount, List<CoordinateRow> rows) {
+        CoordinateTable(int page, List<List<String>> points, String crsText, Evidence evidence) {
+            this(page, points, crsText, evidence, null, List.of());
+        }
+        CoordinateTable(int page, List<List<String>> points, String crsText, Evidence evidence, Integer expectedPointCount) {
+            this(page, points, crsText, evidence, expectedPointCount, List.of());
+        }
+    }
+    record CoordinateRow(int ordinal, String xRaw, String yRaw, String edgeRaw, List<Double> bbox) {}
     record Finding(Field field, FindingStatus status, List<Candidate> candidates) {}
     record Candidate(String originalValue, String normalizedValue, UUID documentId, int page, Evidence evidence) {}
     record Evidence(Method method, String excerpt, LocatorType locatorType, Locator locator) {}

@@ -32,7 +32,7 @@ from shapely.geometry import MultiPolygon, Point, Polygon, box
 from shapely.strtree import STRtree
 from shapely.validation import explain_validity
 
-from import_sheet51 import source_metadata, stable_id
+from import_sheet51 import source_metadata, stable_id, survey_json
 
 
 DATABASE = "hlas_data02_test"
@@ -47,6 +47,8 @@ LAND_CODE = re.compile(r"[A-Z0-9][A-Z0-9_.+-]{0,49}")
 THEMATIC_LABEL = re.compile(r"[A-Z]{2,8}[A-Z0-9.+/-]{0,31}")
 HANDLE = re.compile(r"[0-9A-F]+", re.IGNORECASE)
 MAX_PILOT_INSERTS = 12
+MAX_SOURCE_CANDIDATES = 50_000
+MAX_GEOMETRY_VERTICES = 100_000
 
 
 def arc_points(arc, tolerance):
@@ -118,6 +120,8 @@ def ring_polygon(hatch, path, tolerance):
             coordinates.extend(points[1:])
         else:
             coordinates.extend(points)
+        if len(coordinates) > MAX_GEOMETRY_VERTICES:
+            raise ValueError("Vòng HATCH vượt giới hạn đỉnh, cần kiểm tra riêng.")
     if len(coordinates) < 4 or not same_point(coordinates[0], coordinates[-1]):
         raise ValueError("Vòng HATCH chưa khép kín.")
     coordinates[-1] = coordinates[0]
@@ -237,6 +241,90 @@ def read_review(path, source, group):
     return indexed
 
 
+def read_source_profile(path, source, group):
+    if path is None:
+        return None
+    profile = json.loads(path.read_text(encoding="utf-8-sig"))
+    if (not isinstance(profile, dict) or profile.get("sha256") != source["sha256"]
+            or profile.get("group") != group or not isinstance(profile.get("reference"), str)
+            or not profile["reference"].strip()):
+        raise ValueError("Hồ sơ lớp nguồn phải khớp SHA-256, nhóm và có căn cứ.")
+    for field in ("label_layers", "boundary_layers", "hatch_layers"):
+        values = profile.get(field, [])
+        if (not isinstance(values, list) or len(values) > 200 or any(
+                not isinstance(item, str) or not item.strip() or len(item) > 255 for item in values)
+                or len(values) != len(set(values))):
+            raise ValueError("Danh sách lớp nguồn không hợp lệ: " + field)
+    scope_handle = profile.get("scope_handle")
+    if scope_handle is not None and (not isinstance(scope_handle, str) or not HANDLE.fullmatch(scope_handle)):
+        raise ValueError("Handle ranh phạm vi nguồn không hợp lệ.")
+    return profile
+
+
+def closed_polyline_geometry(entity, tolerance):
+    if entity.dxftype() not in {"LWPOLYLINE", "POLYLINE"}:
+        raise ValueError("Chỉ nhận polyline kín có căn cứ trong nguồn.")
+    normal = entity.dxf.get("extrusion", (0, 0, 1))
+    if abs(normal[0]) > 1e-10 or abs(normal[1]) > 1e-10:
+        raise ValueError("Polyline không nằm trên mặt phẳng ngang.")
+    path = make_path(entity)
+    if not path.is_closed:
+        raise ValueError("Polyline nguồn chưa khép kín.")
+    coordinates = []
+    elevation = None
+    for point in path.flattening(tolerance):
+        if len(coordinates) >= MAX_GEOMETRY_VERTICES:
+            raise ValueError("Polyline vượt giới hạn đỉnh, cần kiểm tra riêng.")
+        if not all(isfinite(value) for value in point):
+            raise ValueError("Polyline có tọa độ không hữu hạn.")
+        if elevation is None:
+            elevation = point.z
+        if not isclose(point.z, elevation, rel_tol=0, abs_tol=1e-8):
+            raise ValueError("Polyline có các đỉnh khác cao độ.")
+        coordinates.append((point.x, point.y))
+    if len(coordinates) < 4 or not same_point(coordinates[0], coordinates[-1]):
+        raise ValueError("Polyline nguồn chưa khép kín.")
+    coordinates[-1] = coordinates[0]
+    shape = MultiPolygon([Polygon(coordinates)])
+    if shape.is_empty or not shape.is_valid or not isfinite(shape.area) or shape.area <= 0:
+        raise ValueError(explain_validity(shape))
+    return shape
+
+
+def profile_scope(dxf, profile, tolerance):
+    handle = profile.get("scope_handle") if profile else None
+    if handle is None:
+        return None
+    found = []
+    for entity in iterdxf.modelspace(dxf, types={"LWPOLYLINE", "POLYLINE"}):
+        if entity.dxf.handle.upper() == handle.upper():
+            found.append(closed_polyline_geometry(entity, tolerance))
+    if len(found) != 1:
+        raise ValueError("Cần đúng một polyline nguồn cho phạm vi đã khai báo.")
+    return found[0]
+
+
+def geometry_audit(geometries, limit=10_000):
+    shapes = [shape for shape, _ in geometries]
+    index = STRtree(shapes)
+    comparisons = overlaps = 0
+    examples = []
+    for first, shape in enumerate(shapes):
+        for second in index.query(shape, predicate="intersects"):
+            if second <= first:
+                continue
+            if comparisons >= limit:
+                return {"complete": False, "comparisons": comparisons, "overlap_pairs": overlaps, "examples": examples}
+            comparisons += 1
+            area = shape.intersection(shapes[second]).area
+            if area > 0:
+                overlaps += 1
+                if len(examples) < 30:
+                    examples.append({"first": geometries[first][1]["key"],
+                                     "second": geometries[second][1]["key"], "areaCad2": area})
+    return {"complete": True, "comparisons": comparisons, "overlap_pairs": overlaps, "examples": examples}
+
+
 def block_entities(insert, path, notes, depth=0):
     if depth >= 2 or insert.mcount != 1:
         notes.append({"insert_path": path, "issue": "INSERT nhiều ô hoặc vượt giới hạn mở block"})
@@ -295,7 +383,7 @@ def add_label(texts, entity, handle, path, layer, thematic):
     })
 
 
-def scan(dxf, group, window, tolerance, mappings, insert_handles):
+def scan(dxf, group, window, tolerance, mappings, insert_handles, profile=None, scope=None):
     geometries = []
     rejected = []
     uncertain_areas = []
@@ -305,37 +393,47 @@ def scan(dxf, group, window, tolerance, mappings, insert_handles):
     unknown_hatch_extent = False
     texts = {}
     counts = Counter(hatch_scanned=0, hatch_bbox_candidates=0, valid_hatches=0,
-                     polygons_with_holes=0, multipart_hatches=0)
-    pilot = box(*window)
+                     polygons_with_holes=0, multipart_hatches=0, polyline_candidates=0,
+                     valid_polylines=0, rejected_polylines=0, uninspected_inserts=0)
+    pilot = scope if scope is not None else box(*window) if window is not None else None
+    window = pilot.bounds if pilot is not None else None
+    label_layers = set(profile.get("label_layers", [])) if profile else LABEL_LAYERS[group] if window is not None else set()
+    boundary_layers = set(profile.get("boundary_layers", [])) if profile else set()
+    hatch_layers = set(profile["hatch_layers"]) if profile is not None and "hatch_layers" in profile else None
     wanted_text = {m[role]["handle"].upper() for m in mappings.values() for role in ("label", "legend")}
     for entity, handle, path in read_entities(dxf, insert_handles, notes):
         kind = entity.dxftype()
         layer = entity.dxf.layer
         if kind in TEXT_TYPES:
-            if handle in wanted_text or layer in LABEL_LAYERS[group]:
-                add_label(texts, entity, handle, path, layer, layer in LABEL_LAYERS[group])
+            if handle in wanted_text or layer in label_layers:
+                add_label(texts, entity, handle, path, layer, layer in label_layers)
         elif kind == "INSERT":
+            if not path and handle not in insert_handles:
+                counts["uninspected_inserts"] += 1
             for attr in entity.attribs:
                 attr_handle = attr.dxf.handle
                 if attr_handle is None and attr.origin_of_copy is not None:
                     attr_handle = attr.origin_of_copy.dxf.handle
-                if attr_handle and (attr_handle.upper() in wanted_text or layer in LABEL_LAYERS[group]):
+                if attr_handle and (attr_handle.upper() in wanted_text or layer in label_layers):
                     add_label(texts, attr, attr_handle.upper(), [*path, handle], layer,
-                              layer in LABEL_LAYERS[group] and attr.dxf.tag in {"KH", "KIHIEU"})
+                              layer in label_layers and attr.dxf.tag in {"KH", "KIHIEU"})
         elif kind == "HATCH":
             counts["hatch_scanned"] += 1
+            if hatch_layers is not None and layer not in hatch_layers and "/".join([*path, handle]) not in mappings:
+                counts["hatch_outside_profile"] += 1
+                continue
             try:
                 bounds = hatch_bounds(entity)
             except (ValueError, ArithmeticError, ezdxf.DXFError) as error:
                 unknown_hatch_extent = True
                 rejected.append({"hatch_handle": handle, "insert_path": path, "reason": str(error)})
                 continue
-            if not intersects_bounds(bounds, window):
+            if window is not None and not intersects_bounds(bounds, window):
                 continue
             counts["hatch_bbox_candidates"] += 1
             boundary_handles = sorted({ref.upper() for loop in entity.paths.paths
                                        for ref in loop.source_boundary_objects if HANDLE.fullmatch(ref)})
-            entry = {"hatch_handle": handle, "insert_path": path, "layer": layer,
+            entry = {"hatch_handle": handle, "entity_type": "HATCH", "insert_path": path, "layer": layer,
                      "boundary_handles": boundary_handles, "pattern": entity.dxf.pattern_name}
             try:
                 shape = assemble_hatch(entity, tolerance)
@@ -343,15 +441,36 @@ def scan(dxf, group, window, tolerance, mappings, insert_handles):
                 rejected.append({**entry, "reason": str(error)})
                 uncertain_areas.append(box(*bounds))
                 continue
-            if shape.intersects(pilot):
+            if pilot is None or shape.intersects(pilot):
                 counts["valid_hatches"] += 1
                 counts["polygons_with_holes"] += any(part.interiors for part in shape.geoms)
                 counts["multipart_hatches"] += len(shape.geoms) > 1
                 entry["key"] = "/".join([*path, handle])
                 geometries.append((shape, entry))
+                if len(geometries) > MAX_SOURCE_CANDIDATES:
+                    raise ValueError("Vượt giới hạn số vùng nguồn, cần chia lô có phạm vi rõ ràng.")
         elif kind in OUTLINE_TYPES:
             known_boundaries.add((tuple(path), handle))
-            if group != "ZONING_PLANNING" or (not path and not ("ranh" in layer.casefold() or layer == "hatchdat")):
+            key = "/".join([*path, handle])
+            wanted_boundary = kind in {"LWPOLYLINE", "POLYLINE"} and (layer in boundary_layers or key in mappings)
+            if wanted_boundary:
+                counts["polyline_candidates"] += 1
+                entry = {"hatch_handle": handle, "entity_type": kind, "insert_path": path, "layer": layer,
+                         "boundary_handles": [handle], "pattern": None, "key": key}
+                try:
+                    shape = closed_polyline_geometry(entity, tolerance)
+                except (ValueError, ArithmeticError, ezdxf.DXFError) as error:
+                    counts["rejected_polylines"] += 1
+                    unknown_hatch_extent = True
+                    rejected.append({**entry, "reason": str(error)})
+                else:
+                    if pilot is None or shape.intersects(pilot):
+                        counts["valid_polylines"] += 1
+                        geometries.append((shape, entry))
+            if len(geometries) > MAX_SOURCE_CANDIDATES:
+                raise ValueError("Vượt giới hạn số vùng nguồn, cần chia lô có phạm vi rõ ràng.")
+            if group != "ZONING_PLANNING" or (not wanted_boundary and not path
+                    and not ("ranh" in layer.casefold() or layer == "hatchdat")):
                 continue
             outline = make_path(entity)
             vertices = list(outline.control_vertices())
@@ -359,7 +478,7 @@ def scan(dxf, group, window, tolerance, mappings, insert_handles):
                 continue
             bounds = (min(p.x for p in vertices), min(p.y for p in vertices),
                       max(p.x for p in vertices), max(p.y for p in vertices))
-            if intersects_bounds(bounds, window) or path:
+            if window is None or intersects_bounds(bounds, window) or path:
                 outlines.append({"handle": handle, "insert_path": path, "layer": layer,
                                  "closed": outline.is_closed, "bounds": bounds})
     # Liên kết CAD có thể còn mã đối tượng đã xóa hoặc khác vị trí chèn.
@@ -368,13 +487,21 @@ def scan(dxf, group, window, tolerance, mappings, insert_handles):
         references = entry["boundary_handles"]
         entry["boundary_handles"] = [ref for ref in references if (placement, ref) in known_boundaries]
         entry["unresolved_boundary_handles"] = sorted(set(references) - set(entry["boundary_handles"]))
-    candidates = classify(geometries, texts, uncertain_areas, unknown_hatch_extent, mappings, pilot)
+    label_audit = {"observed": 0, "without_region": 0, "ambiguous": 0, "examples": []}
+    candidates = classify(geometries, texts, uncertain_areas, unknown_hatch_extent, mappings, pilot,
+                          profile is not None, label_audit)
     counts["coded_zones"] = sum(zone["land_use_code"] is not None for zone in candidates)
-    counts["rejected_hatches"] = len(rejected)
-    return candidates, {"counts": dict(counts), "rejected": rejected, "outlines": outlines, "inserts": notes}
+    counts["rejected_hatches"] = sum(item.get("entity_type", "HATCH") == "HATCH" for item in rejected)
+    return candidates, {"counts": dict(counts), "rejected": rejected, "outlines": outlines, "inserts": notes,
+                        "topology": geometry_audit(geometries), "labels": label_audit,
+                        "scope_handle": profile.get("scope_handle") if profile else None,
+                        "scope_bbox": list(pilot.bounds) if pilot is not None else None,
+                        "semantic_profile_reference": profile.get("reference") if profile else None,
+                        "source_completeness": "NOT_ESTABLISHED"}
 
 
-def classify(geometries, texts, uncertain_areas, unknown_hatch_extent, mappings, pilot):
+def classify(geometries, texts, uncertain_areas, unknown_hatch_extent, mappings, pilot, source_profile=False,
+             label_audit=None):
     index = STRtree([shape for shape, _ in geometries])
     label_index = STRtree(uncertain_areas)
     related_by_zone = defaultdict(list)
@@ -383,14 +510,26 @@ def classify(geometries, texts, uncertain_areas, unknown_hatch_extent, mappings,
         for label in placements:
             if not label["thematic"] and handle not in reviewed_labels:
                 continue
-            if not THEMATIC_LABEL.fullmatch(label["text"]) and handle not in reviewed_labels:
+            if not label["text"].strip():
+                continue
+            if (not THEMATIC_LABEL.fullmatch(label["text"]) and handle not in reviewed_labels
+                    and not (source_profile and label["thematic"])):
                 continue
             point = Point(*label["anchor"])
-            if not pilot.covers(point):
+            if pilot is not None and not pilot.covers(point):
                 continue
             hits = index.query(point, predicate="covered_by")
             uncertain = (unknown_hatch_extent or not label["placement_confident"]
                          or len(label_index.query(point, predicate="covered_by")) > 0)
+            if label_audit is not None:
+                label_audit["observed"] += 1
+                label_audit["without_region"] += len(hits) == 0
+                ambiguous = len(hits) > 1 or uncertain or any(not geometries[hit][0].contains(point) for hit in hits)
+                label_audit["ambiguous"] += ambiguous
+                if (len(hits) == 0 or ambiguous) and len(label_audit["examples"]) < 30:
+                    label_audit["examples"].append({"handle": handle, "insert_path": label["insert_path"],
+                                                    "text": label["text"], "anchor": label["anchor"],
+                                                    "state": "NO_REGION" if len(hits) == 0 else "AMBIGUOUS"})
             for hit in hits:
                 unique = len(hits) == 1 and not uncertain and geometries[hit][0].contains(point)
                 related_by_zone[hit].append({"handle": handle, "insert_path": label["insert_path"],
@@ -411,7 +550,7 @@ def classify(geometries, texts, uncertain_areas, unknown_hatch_extent, mappings,
             labels = [row for row in related if row["handle"] == label["handle"].upper()
                       and row["text"] == label["text"]]
             legends = [row for row in texts.get(legend["handle"].upper(), []) if row["text"] == legend["text"]]
-            if (pilot.covers(shape) and not entry["unresolved_boundary_handles"] and len(labels) == 1
+            if ((pilot is None or pilot.covers(shape)) and not entry["unresolved_boundary_handles"] and len(labels) == 1
                     and labels[0]["state"] == "UNIQUE" and len(legends) == 1
                     and len({row["text"] for row in related}) == 1):
                 label_handles.append(labels[0]["handle"])
@@ -420,7 +559,7 @@ def classify(geometries, texts, uncertain_areas, unknown_hatch_extent, mappings,
                 entry["zone_name"] = mapping["zone_name"]
                 entry["review_reference"] = mapping["reference"]
             else:
-                review_reason = "Vùng vượt pilot hoặc chưa đủ căn cứ duy nhất về ranh, nhãn và chú giải."
+                review_reason = "Vùng vượt phạm vi khảo sát hoặc chưa đủ căn cứ duy nhất về ranh, nhãn và chú giải."
         if not label_handles:
             entry["land_use_code"] = None
             entry["zone_name"] = "Ứng viên quy hoạch " + entry["key"]
@@ -435,7 +574,7 @@ def classify(geometries, texts, uncertain_areas, unknown_hatch_extent, mappings,
         entry["holes"] = sum(len(part.interiors) for part in shape.geoms)
         zones.append(entry)
     if set(mappings) != matched_keys:
-        raise ValueError("Có vùng đã đối chiếu nằm ngoài pilot hoặc không dựng được hình học.")
+        raise ValueError("Có vùng đã đối chiếu nằm ngoài phạm vi khảo sát hoặc không dựng được hình học.")
     return zones
 
 
@@ -451,7 +590,9 @@ def import_payload(args, source, zones):
             "label_handles": zone["label_handles"], "legend_handles": zone["legend_handles"],
             "label_candidates": zone["label_candidates"], "review_state": zone["review_state"],
             "review_reference": zone.get("review_reference"),
-            "geometry_role": "DERIVED_FROM_HATCH", "curve_tolerance_drawing_units": args.curve_tolerance,
+            "entity_type": zone.get("entity_type", "HATCH"),
+            "geometry_role": "DERIVED_FROM_" + zone.get("entity_type", "HATCH"),
+            "curve_tolerance_drawing_units": args.curve_tolerance,
         }
         result.append({
             "id": stable_id("data02", args.version, source["sha256"], zone["key"]),
@@ -583,7 +724,7 @@ COMMIT;
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Khảo sát DXF trong phạm vi pilot và nhập bản nháp vào database thử nghiệm.",
+        description="Khảo sát vùng CAD theo phạm vi hoặc toàn nguồn, giữ trạng thái và chứng cứ gốc.",
         epilog="JSON --review gồm sha256, group, zones. Mỗi mục có key (chuỗi INSERT/HATCH), "
                "label và legend ({handle,text}), land_use_code, zone_name và reference. "
                "Chỉ apply khi bản nháp có hồ sơ CRS data02_crs_review đã duyệt cho SHA/SRID/trục.",
@@ -591,21 +732,26 @@ def main():
     parser.add_argument("--dxf", type=Path, required=True)
     parser.add_argument("--storage-root", type=Path, required=True)
     parser.add_argument("--group", choices=LABEL_LAYERS, required=True)
-    parser.add_argument("--bbox", type=float, nargs=4, metavar=("MIN_X", "MIN_Y", "MAX_X", "MAX_Y"), required=True)
+    scope_options = parser.add_mutually_exclusive_group(required=True)
+    scope_options.add_argument("--bbox", type=float, nargs=4, metavar=("MIN_X", "MIN_Y", "MAX_X", "MAX_Y"))
+    scope_options.add_argument("--full-scope", action="store_true", help="Khảo sát toàn nguồn, không dùng giới hạn pilot")
+    parser.add_argument("--source-profile", type=Path, help="Lớp nhãn/ranh và handle phạm vi có căn cứ, gắn đúng SHA nguồn")
     parser.add_argument("--curve-tolerance", type=float, default=0.05, help="Dung sai theo đơn vị tọa độ gốc")
     parser.add_argument("--review", type=Path, help="Đối chiếu do người kiểm tra lập cho đúng SHA-256")
     parser.add_argument("--inspect-insert", action="append", default=[], help="Handle INSERT cần mở có giới hạn")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dry-run", action="store_true", help="Mặc định, chỉ xuất JSON ra stdout")
     modes.add_argument("--apply", action="store_true", help="Nhập bản nháp trên loopback")
+    modes.add_argument("--survey-output", type=Path, help="Lưu hình học khảo sát CAD theo vùng, không công bố")
     parser.add_argument("--port", type=int)
     parser.add_argument("--actor", type=UUID)
     parser.add_argument("--version", type=UUID)
     args = parser.parse_args()
 
-    min_x, min_y, max_x, max_y = args.bbox
-    if not all(map(isfinite, args.bbox)) or min_x >= max_x or min_y >= max_y:
-        parser.error("--bbox cần bốn số hữu hạn với min nhỏ hơn max.")
+    if args.bbox is not None:
+        min_x, min_y, max_x, max_y = args.bbox
+        if not all(map(isfinite, args.bbox)) or min_x >= max_x or min_y >= max_y:
+            parser.error("--bbox cần bốn số hữu hạn với min nhỏ hơn max.")
     if not isfinite(args.curve_tolerance) or args.curve_tolerance <= 0:
         parser.error("--curve-tolerance phải dương và hữu hạn.")
     if (len(args.inspect_insert) > MAX_PILOT_INSERTS or any(not HANDLE.fullmatch(h) for h in args.inspect_insert)):
@@ -619,13 +765,17 @@ def main():
         root = args.storage_root.resolve(strict=True)
         source = source_metadata(args.dxf, root, "application/dxf", "PLANNING_MAP")
         mappings = read_review(args.review, source, args.group)
+        profile = read_source_profile(args.source_profile, source, args.group)
+        scope = profile_scope(args.dxf, profile, args.curve_tolerance) if args.full_scope else None
         zones, audit = scan(args.dxf, args.group, args.bbox, args.curve_tolerance,
-                            mappings, set(h.upper() for h in args.inspect_insert))
+                            mappings, set(h.upper() for h in args.inspect_insert), profile, scope)
         if source != source_metadata(args.dxf, root, "application/dxf", "PLANNING_MAP"):
             raise ValueError("Tệp DXF đã thay đổi trong lúc đọc.")
         report = {
             "mode": "apply" if args.apply else "dry-run", "group": args.group, "source": source,
-            "native_bbox": args.bbox, "crs": "NOT_ASSIGNED_BY_IMPORTER",
+            "native_bbox": args.bbox, "scope": "FULL_SOURCE" if args.full_scope else "BOUNDED",
+            "state": "SURVEY_ONLY", "crs": "NOT_ASSIGNED_BY_IMPORTER", "coordinateTransform": "NONE",
+            "coordinateUnits": "CAD_NATIVE_NOT_CERTIFIED_METERS", "analysisEligible": False,
             "curve_tolerance_drawing_units": args.curve_tolerance,
             "curve_method": "Độ võng cung tròn, làm phẳng thích nghi ellipse/spline theo ezdxf",
             "curve_error_limit": "Dung sai theo thuật toán, chưa phải sai số vị trí trên mặt đất",
@@ -634,7 +784,16 @@ def main():
         if args.apply:
             apply_to_postgis(import_payload(args, source, zones), args.port)
             report["committed_to"] = DATABASE
-        print(json.dumps(report, ensure_ascii=True, allow_nan=False))
+        if args.survey_output:
+            output = args.survey_output.resolve()
+            repository = Path(__file__).resolve().parents[1]
+            if output in (root, repository) or root in output.parents or repository in output.parents:
+                raise ValueError("Kho khảo sát phải nằm ngoài dữ liệu gốc và repository.")
+            suffix = "-" + source["sha256"] if args.full_scope else ""
+            survey_json(output / ("planning-" + args.group + suffix + ".json"), report)
+            print(json.dumps({"group": args.group, "candidates": len(zones), "coded": audit["counts"].get("coded_zones", 0)}))
+        else:
+            print(json.dumps(report, ensure_ascii=True, allow_nan=False))
     except (ValueError, OSError, ezdxf.DXFError) as error:
         print(f"DATA-02: {error}", file=sys.stderr)
         return 1

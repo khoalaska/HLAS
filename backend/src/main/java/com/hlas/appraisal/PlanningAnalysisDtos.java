@@ -6,6 +6,8 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.hlas.appraisal.AppraisalCaseDtos.CoordinateInput;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import tools.jackson.databind.JsonNode;
@@ -18,6 +20,9 @@ final class PlanningAnalysisDtos {
 
     record Request(@NotNull @Positive Long revision, UUID inputId,
                    @NotNull Map<@NotNull Group, UUID> versions) {}
+
+    record WorkingRequest(@Positive long sessionRevision, @NotNull @Valid CoordinateInput coordinates,
+                          @NotNull Map<@NotNull Group, UUID> versions) {}
 
     record Result(UUID caseId, long revision, UUID inputId, Map<Group, GroupResult> planningResults,
                   List<Warning> warnings, List<MapPosition> mapPositions) {}

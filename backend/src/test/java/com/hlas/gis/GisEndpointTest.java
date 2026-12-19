@@ -209,6 +209,28 @@ class GisEndpointTest {
         return json.readTree(content).get("token").asText();
     }
 
+    @Test
+    void readsNativeViewportOnlyForAuthenticatedSpecialistAndValidSourceHash() throws Exception {
+        String path = "/api/map-versions/" + VERSION_ID + "/features";
+        String hash = "a".repeat(64);
+        String bbox = "630000,1200000,630100,1200100";
+        mvc.perform(get(path).param("bbox", bbox).param("cadSha256", hash)).andExpect(status().isUnauthorized());
+
+        when(repository.version(VERSION_ID)).thenReturn(Optional.of(version()));
+        var bounds = new MapRepository.Bounds(630000, 1200000, 630100, 1200100);
+        when(repository.nativeParcels(version(), bounds, null, 301, hash)).thenReturn(List.of(
+                new MapRepository.FeatureRow(RASTER_ID, "51", "7", null, null, null,
+                        "{\"type\":\"Polygon\",\"coordinates\":[[[630000,1200000],[630010,1200000],[630010,1200010],[630000,1200000]]]}")));
+        mvc.perform(get(path).session(session()).param("bbox", bbox).param("cadSha256", hash))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.features[0].properties.sheetNumber").value("51"))
+                .andExpect(jsonPath("$.features[0].geometry.coordinates[0][0][0]").value(630000));
+
+        mvc.perform(get(path).session(session()).param("bbox", bbox).param("cadSha256", "not-a-hash"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(path).session(session()).param("bbox", "630000,1200000,633000,1200100").param("cadSha256", hash))
+                .andExpect(status().is(422));
+    }
+
     private static String geometry(String order, int srid) {
         return """
                 {"datasetVersionId":"%s","srid":%d,"axisOrder":"%s",

@@ -1,0 +1,86 @@
+warning: in the working copy of 'backend/src/main/java/com/hlas/ai/DocumentExtraction.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/ai/ExtractionDtos.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/ai/ExtractionProvider.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/ai/ExtractionService.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/appraisal/AppraisalCaseController.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/appraisal/AppraisalCaseDtos.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/appraisal/AppraisalCaseRepository.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/appraisal/AppraisalCaseService.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/appraisal/PlanningAnalysisDtos.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/appraisal/PlanningAnalysisRepository.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/appraisal/PlanningAnalysisService.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/config/SecurityConfiguration.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/document/DocumentRepository.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/document/EvidenceDocumentController.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/document/EvidenceDocumentService.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/gis/MapController.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/gis/MapDtos.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/gis/MapRepository.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/main/java/com/hlas/gis/MapService.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/test/java/com/hlas/ai/ExtractionEndpointTest.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/test/java/com/hlas/appraisal/AppraisalCaseEndpointTest.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/src/test/java/com/hlas/gis/GisEndpointTest.java', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/features/appraisal/appraisal.css', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/features/appraisal/appraisalApi.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/features/assessment/AssessmentSummary.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/features/auth/AuthFlow.test.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/features/document/EvidenceViewer.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/features/extraction/ExtractionPanel.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/features/extraction/extractionApi.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/features/extraction/extractionReview.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/features/gis/MapCanvas.test.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/features/gis/MapCanvas.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/features/gis/ParcelPanel.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'frontend/src/features/gis/mapApi.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'scripts/import_planning.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'scripts/import_sheet51.py', LF will be replaced by CRLF the next time Git touches it
+ .../main/java/com/hlas/ai/DocumentExtraction.java  |  583 [32m+++[m[31m-[m
+ .../src/main/java/com/hlas/ai/ExtractionDtos.java  |   38 [32m+[m[31m-[m
+ .../main/java/com/hlas/ai/ExtractionProvider.java  |   41 [32m+[m[31m-[m
+ .../main/java/com/hlas/ai/ExtractionService.java   |    2 [32m+[m[31m-[m
+ .../main/java/com/hlas/ai/ExtractionWorker.java    |    4 [32m+[m
+ .../java/com/hlas/ai/ExtractionWorkerProcess.java  |   49 [32m+[m[31m-[m
+ .../hlas/appraisal/AppraisalCaseController.java    |   88 [32m+[m[31m-[m
+ .../java/com/hlas/appraisal/AppraisalCaseDtos.java |   62 [32m+[m[31m-[m
+ .../hlas/appraisal/AppraisalCaseRepository.java    |  108 [32m+[m[31m-[m
+ .../com/hlas/appraisal/AppraisalCaseService.java   |  428 [32m++[m[31m-[m
+ .../com/hlas/appraisal/PlanningAnalysisDtos.java   |    5 [32m+[m
+ .../hlas/appraisal/PlanningAnalysisRepository.java |   36 [32m+[m[31m-[m
+ .../hlas/appraisal/PlanningAnalysisService.java    |   22 [32m+[m[31m-[m
+ .../com/hlas/config/SecurityConfiguration.java     |   30 [32m+[m[31m-[m
+ .../java/com/hlas/document/DocumentRepository.java |  150 [32m+[m[31m-[m
+ .../hlas/document/EvidenceDocumentController.java  |   28 [32m+[m
+ .../com/hlas/document/EvidenceDocumentService.java |   13 [32m+[m
+ .../src/main/java/com/hlas/gis/MapController.java  |    5 [32m+[m[31m-[m
+ backend/src/main/java/com/hlas/gis/MapDtos.java    |    6 [32m+[m[31m-[m
+ .../src/main/java/com/hlas/gis/MapRepository.java  |   52 [32m+[m
+ backend/src/main/java/com/hlas/gis/MapService.java |   36 [32m+[m[31m-[m
+ .../java/com/hlas/ai/ExtractionEndpointTest.java   |    4 [32m+[m[31m-[m
+ .../hlas/appraisal/AppraisalCaseEndpointTest.java  |   29 [32m+[m[31m-[m
+ .../test/java/com/hlas/gis/GisEndpointTest.java    |   22 [32m+[m
+ frontend/package-lock.json                         |   70 [32m+[m[31m-[m
+ frontend/package.json                              |    5 [32m+[m[31m-[m
+ frontend/src/App.tsx                               |   13 [32m+[m[31m-[m
+ .../src/features/appraisal/AppraisalCaseList.tsx   |  170 [32m+[m[31m-[m
+ .../features/appraisal/AppraisalWorkspace.test.tsx |  898 [32m+++++[m[31m-[m
+ .../src/features/appraisal/AppraisalWorkspace.tsx  | 2875 [32m++++++++++++++++++[m[31m--[m
+ frontend/src/features/appraisal/appraisal.css      |  114 [32m+[m[31m-[m
+ frontend/src/features/appraisal/appraisalApi.ts    |  106 [32m+[m[31m-[m
+ .../features/assessment/AssessmentSummary.test.tsx |   21 [32m+[m[31m-[m
+ .../src/features/assessment/AssessmentSummary.tsx  |   59 [32m+[m[31m-[m
+ frontend/src/features/assessment/reconcile.ts      |   29 [32m+[m[31m-[m
+ frontend/src/features/auth/AuthFlow.test.tsx       |   12 [32m+[m[31m-[m
+ .../src/features/document/EvidenceViewer.test.tsx  |   23 [32m+[m[31m-[m
+ frontend/src/features/document/EvidenceViewer.tsx  |  283 [32m+[m[31m-[m
+ .../features/extraction/ExtractionPanel.test.tsx   |  161 [32m+[m[31m-[m
+ .../src/features/extraction/ExtractionPanel.tsx    |  423 [32m++[m[31m-[m
+ frontend/src/features/extraction/extractionApi.ts  |  109 [32m+[m[31m-[m
+ .../src/features/extraction/extractionReview.ts    |   32 [32m+[m[31m-[m
+ frontend/src/features/gis/MapCanvas.test.tsx       |  189 [32m+[m[31m-[m
+ frontend/src/features/gis/MapCanvas.tsx            |  433 [32m++[m[31m-[m
+ frontend/src/features/gis/ParcelPanel.tsx          |  142 [32m+[m[31m-[m
+ frontend/src/features/gis/mapApi.ts                |  218 [32m+[m[31m-[m
+ frontend/vite.config.ts                            |   13 [32m+[m[31m-[m
+ scripts/import_planning.py                         |  221 [32m+[m[31m-[m
+ scripts/import_sheet51.py                          |  301 [32m+[m[31m-[m
+ 49 files changed, 7995 insertions(+), 766 deletions(-)

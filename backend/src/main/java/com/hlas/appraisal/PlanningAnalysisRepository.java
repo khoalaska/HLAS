@@ -29,23 +29,39 @@ class PlanningAnalysisRepository {
     }
 
     Optional<GroupAnalysis> analyze(UUID input, Group group, UUID version) {
-        return jdbc.sql(ANALYSIS_SQL).param("input", input).param("group", group.name()).param("version", version)
+        return analyzeGeometry(input, null, null, group, version);
+    }
+
+    Optional<GroupAnalysis> analyzeWorking(UUID origin, String sourceEwkt, Group group, UUID version) {
+        return analyzeGeometry(null, origin, sourceEwkt, group, version);
+    }
+
+    private Optional<GroupAnalysis> analyzeGeometry(UUID input, UUID origin, String ewkt, Group group, UUID version) {
+        return jdbc.sql(ANALYSIS_SQL).param("input", input).param("origin", origin).param("ewkt", ewkt)
+                .param("group", group.name()).param("version", version)
+                .param("datasetType", "PLANNING").param("coverageKey", "planning_coverage")
                 .query((row, index) -> json.readValue(row.getString(1), GroupAnalysis.class)).optional();
     }
 
     record Target(long revision, UUID inputId) {}
 
     // Vùng phủ là polygon đã duyệt kèm nguồn riêng, độc lập với các vùng quy hoạch đem giao cắt.
-    private static final String ANALYSIS_SQL = """
-            WITH parcel AS MATERIALIZED (
+    static final String COVERAGE_SQL = """
+            WITH input_geometry AS MATERIALIZED (
+                SELECT source_geometry, dataset_version_id, srid
+                FROM hlas.case_inputs WHERE id = CAST(:input AS uuid)
+                UNION ALL
+                SELECT public.ST_GeomFromEWKT(CAST(:ewkt AS text)), dataset.id, dataset.srid
+                FROM hlas.dataset_versions dataset WHERE dataset.id = CAST(:origin AS uuid)
+            ), parcel AS MATERIALIZED (
                 SELECT input.source_geometry AS shape, input.srid,
                        origin.quality_metadata, origin.area_calculation_approved,
                        CASE WHEN NOT public.ST_IsEmpty(input.source_geometry) AND public.ST_IsValid(input.source_geometry)
                              AND public.ST_SRID(input.source_geometry) = input.srid
                             THEN public.ST_Area(input.source_geometry)::numeric END AS area
-                FROM hlas.case_inputs input
+                FROM input_geometry input
                 JOIN hlas.dataset_versions origin ON origin.id = input.dataset_version_id AND origin.srid = input.srid
-                WHERE input.id = :input AND origin.status = 'PUBLISHED'
+                WHERE origin.status = 'PUBLISHED'
                   AND origin.crs_verified_by IS NOT NULL AND origin.crs_verified_at IS NOT NULL
             ), requested AS MATERIALIZED (
                 SELECT version.id, dataset.name || ' · v' || version.version_number AS label,
@@ -56,7 +72,7 @@ class PlanningAnalysisRepository {
                 FROM parcel
                 JOIN hlas.dataset_versions version ON version.id = :version AND version.srid = parcel.srid
                 JOIN hlas.datasets dataset ON dataset.id = version.dataset_id
-                CROSS JOIN LATERAL (SELECT version.quality_metadata -> 'planning_coverage' AS coverage) metadata
+                CROSS JOIN LATERAL (SELECT version.quality_metadata -> CAST(:coverageKey AS text) AS coverage) metadata
                 JOIN hlas.source_regions region ON region.id = CASE
                     WHEN metadata.coverage ->> 'sourceRegionId' ~ '^[a-fA-F0-9-]{36}$'
                      AND pg_input_is_valid(metadata.coverage ->> 'sourceRegionId', 'uuid')
@@ -68,7 +84,7 @@ class PlanningAnalysisRepository {
                     WHEN metadata.coverage ->> 'verifiedBy' ~ '^[a-fA-F0-9-]{36}$'
                      AND pg_input_is_valid(metadata.coverage ->> 'verifiedBy', 'uuid')
                     THEN (metadata.coverage ->> 'verifiedBy')::uuid END
-                WHERE dataset.code = :group AND dataset.dataset_type = 'PLANNING' AND version.status = 'PUBLISHED'
+                WHERE dataset.code = :group AND dataset.dataset_type = :datasetType AND version.status = 'PUBLISHED'
                   AND version.crs_verified_by IS NOT NULL AND version.crs_verified_at IS NOT NULL
                   AND metadata.coverage -> 'complete' = 'true'::jsonb
                   AND jsonb_typeof(metadata.coverage -> 'reference') = 'string'
@@ -129,7 +145,11 @@ class PlanningAnalysisRepository {
                     SELECT public.ST_Collect(shape) AS shape
                     FROM footprints HAVING count(shape) = jsonb_array_length(requested.polygons)
                 ) footprint
-            ), eligible AS MATERIALIZED (
+            )
+            """;
+
+    private static final String ANALYSIS_SQL = COVERAGE_SQL + """
+            , eligible AS MATERIALIZED (
                 SELECT * FROM coverage
                 WHERE CASE WHEN public.ST_SRID(footprint) = srid AND public.ST_NDims(footprint) = 2
                     AND public.GeometryType(footprint) IN ('POLYGON', 'MULTIPOLYGON')

@@ -33,14 +33,20 @@ import static com.hlas.ai.ExtractionWorker.*;
 @Component
 class ExtractionWorkerProcess {
     private static final String BOOT_LAUNCHER = "org.springframework.boot.loader.launch.PropertiesLauncher";
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(ExtractionWorkerProcess.class);
+    private static final String EXTRACTOR_VERSION = "coordinate-table-regions-v2";
     private final TesseractOcr ocr;
+    private String cacheVersion;
     private final Duration timeout;
     private final Class<?> workerClass;
     private final Semaphore slots = new Semaphore(2);
 
     @Autowired
-    ExtractionWorkerProcess(TesseractOcr ocr, @Value("${HLAS_EXTRACTION_TIMEOUT_SECONDS:45}") int seconds) {
+    ExtractionWorkerProcess(TesseractOcr ocr, @Value("${HLAS_EXTRACTION_TIMEOUT_SECONDS:45}") int seconds,
+                            @Value("${HLAS_TESSERACT_PATH:}") String engine,
+                            @Value("${HLAS_TESSDATA_DIR:}") String tessdata) {
         this(ocr, Duration.ofSeconds(seconds), ExtractionWorker.class);
+        this.cacheVersion = String.join("|", EXTRACTOR_VERSION, Integer.toString(seconds), engine, tessdata, "vie", "psm6");
         if (seconds < 1 || seconds > 55) throw new IllegalArgumentException("Timeout trích xuất phải từ 1 đến 55 giây.");
     }
 
@@ -50,11 +56,19 @@ class ExtractionWorkerProcess {
         this.workerClass = workerClass;
     }
 
+    String cacheVersion() {
+        return cacheVersion;
+    }
+
     Result extract(Resource resource, MediaType type, Set<Integer> pages, UUID documentId, long revision) {
+        return extract(resource, type, pages, documentId, revision, null);
+    }
+
+    Result extract(Resource resource, MediaType type, Set<Integer> pages, UUID documentId, long revision, String region) {
         if (!slots.tryAcquire()) throw Failure.EXTRACTION_BUSY.exception();
         long deadline = System.nanoTime() + timeout.toNanos();
         var process = new AtomicReference<Process>();
-        var work = new FutureTask<>(() -> exchange(resource, type, pages, documentId, revision, deadline, process));
+        var work = new FutureTask<>(() -> exchange(resource, type, pages, documentId, revision, region, deadline, process));
         try {
             Thread.startVirtualThread(() -> {
                 try {
@@ -85,7 +99,8 @@ class ExtractionWorkerProcess {
     }
 
     private Result exchange(Resource resource, MediaType type, Set<Integer> pages, UUID documentId, long revision,
-                            long deadline, AtomicReference<Process> active) {
+                            String region, long deadline, AtomicReference<Process> active) {
+        long started = System.nanoTime();
         byte[] data;
         try (var stream = resource.getInputStream()) {
             data = stream.readNBytes(ExtractionService.MAX_DOCUMENT_BYTES + 1);
@@ -100,6 +115,7 @@ class ExtractionWorkerProcess {
         // Worker không cần thông tin cấu hình database hoặc bí mật của ứng dụng.
         environment.keySet().removeIf(key -> !Set.of("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR",
                 "LANG", "LC_ALL").contains(key.toUpperCase(Locale.ROOT)));
+        if (region != null) environment.put("HLAS_OCR_TABLE_REGION", region);
         Process process;
         try {
             process = builder.start();
@@ -117,21 +133,40 @@ class ExtractionWorkerProcess {
             for (int page : pages) output.writeInt(page);
             writeFrame(output, data, ExtractionService.MAX_DOCUMENT_BYTES);
             output.flush();
-            int ocrPages = 0;
+            int ocrRequests = 0;
+            long ocrPixels = 0;
+            long[] profile = null;
+            long pixelBudget = pages.size() * (12_000_000L + DocumentExtraction.MAX_TABLE_IMAGE_PIXELS);
             for (;;) {
                 checkDeadline(deadline);
                 switch (input.readUnsignedByte()) {
                     case RESULT -> {
-                        return JSON.readValue(readFrame(input, MAX_MESSAGE_BYTES), Result.class);
+                        Result result = JSON.readValue(readFrame(input, MAX_MESSAGE_BYTES), Result.class);
+                        if (profile != null) {
+                            LOG.info("OCR: pages={}, totalMs={}, loadPdfMs={}, textMs={}, classifyMs={}, renderMs={}, ocrMs={}, extractMs={}, normalizeMs={}, fieldEvidenceMs={}, ocrCalls={}",
+                                    pages.size(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started),
+                                    profile[0], profile[1], profile[2], profile[3], profile[4], profile[5], profile[6], profile[7], ocrRequests);
+                        }
+                        return result;
+                    }
+                    case PROFILE -> {
+                        if (profile != null) throw Failure.DOCUMENT_UNREADABLE.exception();
+                        profile = new long[PROFILE_PHASES];
+                        for (int index = 0; index < profile.length; index++) profile[index] = input.readLong();
                     }
                     case FAILURE -> throw Failure.valueOf(input.readUTF()).exception();
                     case BAD_PAGES -> throw ExtractionService.invalidPages();
                     case OCR -> {
-                        if (++ocrPages > pages.size()) throw Failure.EXTRACTION_LIMIT.exception();
+                        // Mỗi trang có tối đa một lượt đầy trang và một lượt đọc lại vùng bảng.
+                        if (++ocrRequests > pages.size() * 2) throw Failure.EXTRACTION_LIMIT.exception();
                         int width = input.readInt();
                         int height = input.readInt();
+                        long pixels = (long) width * height;
                         if (width < 1 || height < 1 || width > 5_000 || height > 5_000
-                                || (long) width * height > 12_000_000) throw Failure.EXTRACTION_LIMIT.exception();
+                                || pixels > 12_000_000 || pixels > pixelBudget - ocrPixels) {
+                            throw Failure.EXTRACTION_LIMIT.exception();
+                        }
+                        ocrPixels += pixels;
                         byte[] png = readFrame(input, MAX_PNG_BYTES);
                         checkDeadline(deadline);
                         var lines = ocr.readPng(png, width, height);

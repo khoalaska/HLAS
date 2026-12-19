@@ -30,6 +30,8 @@ public final class ExtractionWorker {
     static final int RESULT = 2;
     static final int FAILURE = 3;
     static final int BAD_PAGES = 4;
+    static final int PROFILE = 5;
+    static final int PROFILE_PHASES = 8;
     static final int MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
     static final int MAX_PNG_BYTES = 40 * 1024 * 1024;
     static final JsonMapper JSON = JsonMapper.builder().build();
@@ -65,6 +67,8 @@ public final class ExtractionWorker {
             byte[] data = readFrame(input, ExtractionService.MAX_DOCUMENT_BYTES);
             var algorithm = new DocumentExtraction(new LabelledFieldExtraction(), image -> ocr(image, input, output));
             var result = algorithm.extract(data, type, pages, document, revision);
+            output.writeByte(PROFILE);
+            for (long duration : algorithm.profileMillis()) output.writeLong(duration);
             output.writeByte(RESULT);
             writeFrame(output, JSON.writeValueAsBytes(result), MAX_MESSAGE_BYTES);
         } catch (ExtractionException failure) {

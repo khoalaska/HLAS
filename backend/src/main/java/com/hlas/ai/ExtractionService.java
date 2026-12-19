@@ -42,7 +42,7 @@ class ExtractionService {
         }
         if (!pdf && !pages.equals(Set.of(1))) throw invalidPages();
         if (document.getHeaders().getContentLength() > MAX_DOCUMENT_BYTES) throw Failure.EXTRACTION_LIMIT.exception();
-        return worker.extract(document.getBody(), type, pages, documentId, revision.longValue());
+        return worker.extract(document.getBody(), type, pages, documentId, revision.longValue()).publicLegacyResult();
     }
 
     private static Set<Integer> requestedPages(JsonNode pages) {

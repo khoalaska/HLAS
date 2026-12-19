@@ -14,14 +14,19 @@ import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import com.hlas.appraisal.AppraisalCaseDtos.CaseStatus;
 import com.hlas.appraisal.AppraisalCaseDtos.CaseSummary;
 import com.hlas.appraisal.AppraisalCaseDtos.CoordinateInput;
 import com.hlas.appraisal.AppraisalCaseDtos.Declaration;
 import com.hlas.appraisal.AppraisalCaseDtos.DeclarationField;
+import com.hlas.appraisal.AppraisalCaseDtos.IntakeDetails;
+import com.hlas.appraisal.AppraisalCaseDtos.ReviewDocument;
 import com.hlas.appraisal.AppraisalCaseDtos.SaveCase;
+import com.hlas.appraisal.AppraisalCaseDtos.ResumeStep;
 import com.hlas.appraisal.AppraisalCaseDtos.SavedCoordinates;
 import com.hlas.gis.MapDtos.AxisOrder;
 
@@ -29,7 +34,8 @@ import com.hlas.gis.MapDtos.AxisOrder;
 class AppraisalCaseRepository {
     private static final String SUMMARY_COLUMNS = """
             c.id, c.code, c.title, c.notes, c.sheet_number, c.parcel_number, c.status, c.revision,
-            c.active_map_version_id, c.selected_parcel_version_id, c.created_at, c.updated_at
+            c.active_map_version_id, c.selected_parcel_version_id, c.created_at, c.updated_at,
+            c.intake_details ->> 'applicantName' AS applicant_name, c.resume_step
             """;
 
     private final JdbcClient jdbc;
@@ -40,14 +46,25 @@ class AppraisalCaseRepository {
         this.json = json;
     }
 
-    List<CaseSummary> list(UUID owner, String query, CaseStatus status, PagePosition cursor, int limit) {
+    List<CaseSummary> list(UUID owner, String query, CaseStatus status, Instant updatedFrom, Instant updatedBefore,
+                           PagePosition cursor, int limit) {
         String sql = "SELECT " + SUMMARY_COLUMNS + """
                 FROM hlas.appraisal_cases c
-                WHERE c.owner_id = :owner
+                WHERE c.owner_id = :owner AND c.archived_at IS NULL
                   AND (CAST(:status AS varchar) IS NULL OR c.status = :status)
+                  AND (CAST(:updatedFrom AS timestamptz) IS NULL OR c.updated_at >= :updatedFrom)
+                  AND (CAST(:updatedBefore AS timestamptz) IS NULL OR c.updated_at < :updatedBefore)
                   AND (strpos(lower(c.code), :search) > 0
                     OR strpos(lower(c.title), :search) > 0
-                    OR strpos(lower(coalesce(c.parcel_number, '')), :search) > 0)
+                    OR strpos(lower(coalesce(c.intake_details ->> 'applicantName', '')), :search) > 0
+                    OR strpos(lower(concat_ws(' ', c.sheet_number, c.parcel_number)), :search) > 0
+                    OR EXISTS (
+                        SELECT 1 FROM (VALUES ('parcels1997'), ('parcels2014')) AS keys(name)
+                        CROSS JOIN LATERAL jsonb_array_elements(CASE
+                            WHEN jsonb_typeof(c.intake_details -> keys.name) = 'array'
+                            THEN c.intake_details -> keys.name ELSE '[]'::jsonb END) AS refs(item)
+                        WHERE strpos(lower(concat_ws(' ', item ->> 'sheetNumber', item ->> 'parcelNumber')), :search) > 0
+                    ))
                 """;
         if (cursor != null) {
             sql += " AND (c.created_at, c.id) < (:before, :cursorId)";
@@ -55,7 +72,9 @@ class AppraisalCaseRepository {
 
         var statement = jdbc.sql(sql + " ORDER BY c.created_at DESC, c.id DESC LIMIT :limit")
                 .param("owner", owner).param("status", status == null ? null : status.name())
-                .param("search", query).param("limit", limit);
+                .param("search", query).param("limit", limit)
+                .param("updatedFrom", updatedFrom == null ? null : OffsetDateTime.ofInstant(updatedFrom, java.time.ZoneOffset.UTC))
+                .param("updatedBefore", updatedBefore == null ? null : OffsetDateTime.ofInstant(updatedBefore, java.time.ZoneOffset.UTC));
         if (cursor != null) {
             statement.param("before", cursor.createdAt()).param("cursorId", cursor.id());
         }
@@ -73,12 +92,13 @@ class AppraisalCaseRepository {
     Optional<StoredCase> find(UUID owner, UUID id, boolean lock) {
         String sql = "SELECT " + SUMMARY_COLUMNS + """
                 , c.current_input_id, map.status AS map_status, parcel.dataset_version_id AS parcel_map_version_id,
-                  parcel.parcel_number AS selected_number, sheet.sheet_number AS selected_sheet
+                  parcel.parcel_number AS selected_number, sheet.sheet_number AS selected_sheet,
+                  c.intake_details::text AS intake_details, c.coordinate_draft
                 FROM hlas.appraisal_cases c
                 LEFT JOIN hlas.dataset_versions map ON map.id = c.active_map_version_id
                 LEFT JOIN hlas.parcel_versions parcel ON parcel.id = c.selected_parcel_version_id
                 LEFT JOIN hlas.map_sheets sheet ON sheet.id = parcel.map_sheet_id AND sheet.dataset_version_id = parcel.dataset_version_id
-                WHERE c.id = :id AND c.owner_id = :owner
+                WHERE c.id = :id AND c.owner_id = :owner AND c.archived_at IS NULL
                 """;
         if (lock) {
             sql += " FOR UPDATE OF c";
@@ -86,15 +106,16 @@ class AppraisalCaseRepository {
         return jdbc.sql(sql).param("id", id).param("owner", owner)
                 .query((rs, row) -> new StoredCase(summary(rs), uuid(rs, "current_input_id"),
                         uuid(rs, "parcel_map_version_id"), rs.getString("selected_sheet"),
-                        rs.getString("selected_number"), rs.getString("map_status"))).optional();
+                        rs.getString("selected_number"), rs.getString("map_status"),
+                        readIntake(rs.getString("intake_details")), rs.getString("coordinate_draft"))).optional();
     }
 
     UUID insert(UUID owner, SaveCase input) {
         return params(jdbc.sql("""
                 INSERT INTO hlas.appraisal_cases
                     (owner_id, title, notes, sheet_number, parcel_number, status, active_map_version_id,
-                     selected_parcel_version_id)
-                VALUES (:owner, :title, :notes, :sheet, :parcel, :status, :map, :selected)
+                     selected_parcel_version_id, intake_details, resume_step, coordinate_draft)
+                VALUES (:owner, :title, :notes, :sheet, :parcel, :status, :map, :selected, CAST(:intake AS jsonb), :resume, :coordinateDraft)
                 RETURNING id
                 """), input).param("owner", owner).query(UUID.class).single();
     }
@@ -104,10 +125,22 @@ class AppraisalCaseRepository {
                 UPDATE hlas.appraisal_cases
                    SET title = :title, notes = :notes, sheet_number = :sheet, parcel_number = :parcel,
                        status = :status, revision = revision + 1, active_map_version_id = :map,
-                       selected_parcel_version_id = :selected, current_input_id = :input, updated_at = now()
-                 WHERE id = :id AND owner_id = :owner AND revision = :revision
+                       selected_parcel_version_id = :selected, current_input_id = :input, updated_at = now(),
+                       intake_details = coalesce(CAST(:intake AS jsonb), intake_details),
+                       resume_step = coalesce(:resume, resume_step),
+                       coordinate_draft = CASE WHEN CAST(:resume AS varchar) IS NULL THEN coordinate_draft ELSE :coordinateDraft END
+                 WHERE id = :id AND owner_id = :owner AND revision = :revision AND archived_at IS NULL
                 """), input).param("input", inputId).param("id", id).param("owner", owner)
                 .param("revision", input.revision()).update() == 1;
+    }
+
+    boolean archive(UUID owner, UUID id, long revision) {
+        return jdbc.sql("""
+                UPDATE hlas.appraisal_cases
+                   SET archived_at = now(), archived_by = :owner,
+                       revision = revision + 1, updated_at = now()
+                 WHERE id = :id AND owner_id = :owner AND revision = :revision AND archived_at IS NULL
+                """).param("owner", owner).param("id", id).param("revision", revision).update() == 1;
     }
 
     void attachFirstInput(UUID owner, UUID id, UUID inputId) {
@@ -221,14 +254,59 @@ class AppraisalCaseRepository {
     private JdbcClient.StatementSpec params(JdbcClient.StatementSpec statement, SaveCase input) {
         return statement.param("title", input.title()).param("notes", input.notes()).param("sheet", input.sheetNumber())
                 .param("parcel", input.parcelNumber()).param("status", input.status().name())
-                .param("map", input.activeMapVersionId()).param("selected", input.selectedParcelVersionId());
+                .param("map", input.activeMapVersionId()).param("selected", input.selectedParcelVersionId())
+                .param("intake", input.intake() == null ? null : json.writeValueAsString(input.intake()))
+                .param("resume", input.resumeStep() == null ? null : input.resumeStep().name())
+                .param("coordinateDraft", input.coordinateDraft());
+    }
+
+    List<ReviewDocument> reviewDocuments(UUID caseId) {
+        return jdbc.sql("""
+                SELECT * FROM (
+                    SELECT DISTINCT ON (run.document_id) run.document_id, run.case_revision, run.original_batches,
+                           source.original_name, source.page_count
+                    FROM hlas.case_document_ocr_runs run
+                    JOIN hlas.source_files source ON source.id = run.source_file_id
+                    WHERE run.case_id = :caseId AND source.document_status <> 'REVOKED'
+                    ORDER BY run.document_id, run.case_revision DESC
+                ) latest
+                ORDER BY case_revision DESC, document_id
+                LIMIT 8
+                """).param("caseId", caseId).query((row, index) -> {
+            UUID documentId = uuid(row, "document_id");
+            JsonNode batches = json.readTree(row.getString("original_batches"));
+            int completed = 0;
+            for (JsonNode batch : batches) {
+                if (!(batch instanceof ObjectNode object)) continue;
+                // Bản nháp chỉ nhận ứng viên và locator. Giữ transcript gốc trong lịch sử.
+                java.util.Set<Integer> pagesRead = new java.util.HashSet<>();
+                for (JsonNode page : object.path("pageReadings")) pagesRead.add(page.path("page").asInt());
+                completed += pagesRead.size();
+                object.remove("pageReadings");
+                object.put("documentId", documentId.toString());
+                for (JsonNode finding : object.path("fields")) {
+                    for (JsonNode candidate : finding.path("candidates")) {
+                        if (candidate instanceof ObjectNode entry) entry.put("documentId", documentId.toString());
+                    }
+                }
+            }
+            int pages = row.getInt("page_count");
+            return new ReviewDocument(documentId, row.getString("original_name"), pages,
+                    completed, row.getLong("case_revision"), batches);
+        }).list();
+    }
+
+    private IntakeDetails readIntake(String value) {
+        return value == null ? null : json.readValue(value, IntakeDetails.class);
     }
 
     private CaseSummary summary(ResultSet rs) throws SQLException {
+        String resume = rs.getString("resume_step");
         return new CaseSummary(uuid(rs, "id"), rs.getString("code"), rs.getString("title"), rs.getString("notes"),
                 rs.getString("sheet_number"), rs.getString("parcel_number"), CaseStatus.valueOf(rs.getString("status")),
                 rs.getLong("revision"), uuid(rs, "active_map_version_id"), uuid(rs, "selected_parcel_version_id"),
-                instant(rs, "created_at"), instant(rs, "updated_at"));
+                instant(rs, "created_at"), instant(rs, "updated_at"), rs.getString("applicant_name"),
+                resume == null ? null : ResumeStep.valueOf(resume));
     }
 
     private UUID uuid(ResultSet rs, String name) throws SQLException {
@@ -241,6 +319,6 @@ class AppraisalCaseRepository {
 
     record PagePosition(UUID id, OffsetDateTime createdAt) {}
     record StoredCase(CaseSummary summary, UUID inputId, UUID parcelMapVersionId,
-                      String selectedSheet, String selectedNumber, String mapStatus) {}
+                      String selectedSheet, String selectedNumber, String mapStatus, IntakeDetails intake, String coordinateDraft) {}
     record DocumentSource(UUID documentId, UUID fileId) {}
 }

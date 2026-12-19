@@ -1,5 +1,6 @@
 import type { CaseDocumentRegion } from "../document/CaseDocumentsPanel";
 import type { EvidenceSelection } from "../document/EvidenceViewer";
+import { surveyPreviewPath, type SurveyParcel } from "../gis/mapApi";
 import { reconcile, type Comparison, type ReconciliationInput, type ReconciliationStatus } from "./reconcile";
 import "./assessment.css";
 
@@ -38,6 +39,7 @@ interface EvidenceActions {
   onOpenEvidence: (selection: EvidenceSelection) => void;
   onOpenDocumentRegion: (region: CaseDocumentRegion) => void;
   onOpenMapPosition?: (position: MapEvidencePosition) => void;
+  onOpenSurveyField?: (field: SurveyParcel["fields"][number]) => void;
 }
 
 export interface AssessmentSummaryProps extends ReconciliationInput, EvidenceActions {
@@ -58,22 +60,34 @@ function quantity(value: number | null, unit: string) {
   return measurementFormat.format(value) + unit;
 }
 
-function SourceCell({ comparison, onOpenEvidence }: {
+function SourceCell({ comparison, onOpenEvidence, onOpenSurveyField }: {
   comparison: Comparison;
   onOpenEvidence: EvidenceActions["onOpenEvidence"];
+  onOpenSurveyField?: EvidenceActions["onOpenSurveyField"];
 }) {
-  const { value, evidence, note, difference } = comparison;
+  const { value, evidence, note, difference, surveyField } = comparison;
+  const label = typeof value === "number" ? quantity(value, " m²")
+    : surveyField?.unit && value ? value + " " + surveyField.unit : value ?? "—";
+  const firstEvidence = evidence?.[0];
+  const hasSurveyLink = surveyField && onOpenSurveyField && surveyPreviewPath(surveyField);
+  let displayedValue = <>{label}</>;
+  if (hasSurveyLink) {
+    displayedValue = <button className="assessment-source" type="button" onClick={() => onOpenSurveyField(surveyField)}>{label}</button>;
+  } else if (firstEvidence) {
+    displayedValue = <button className="assessment-source" type="button" onClick={() => onOpenEvidence(firstEvidence)}>{label}</button>;
+  }
+  const otherEvidence = hasSurveyLink ? evidence : evidence?.slice(1);
   return (
     <td>
-      {typeof value === "number" ? quantity(value, " m²") : value ?? "—"}
+      {displayedValue}
       {note && <small>{note}</small>}
       {difference && <small>
         Chênh lệch {quantity(difference.squareMeters, " m²")}
         {difference.percent !== null && <> ({quantity(difference.percent, "%")} so với khai báo)</>}
       </small>}
-      {evidence?.map((selection, index) => (
+      {otherEvidence?.map((selection, index) => (
         <button className="assessment-source" key={selection.linkId} type="button" onClick={() => onOpenEvidence(selection)}>
-          Mở chứng cứ{evidence.length > 1 && " " + (index + 1)}
+          Chứng cứ bổ sung {index + 1}
         </button>
       ))}
     </td>
@@ -157,13 +171,15 @@ export function AssessmentSummary(props: AssessmentSummaryProps) {
                 <tr key={row.key}>
                   <th scope="row">{row.label}</th>
                   <td>
-                    {row.declared ?? "—"}
-                    {region && <button className="assessment-source" type="button" onClick={() => onOpenDocumentRegion(region)}>
-                      Mở vùng tài liệu
-                    </button>}
+                    {region
+                      ? <button className="assessment-source" type="button" onClick={() => onOpenDocumentRegion(region)}>
+                          {row.declared ?? "Mở vùng tài liệu"}
+                        </button>
+                      : row.declared ?? "—"}
                   </td>
                   {row.comparisons.map((comparison, index) => (
-                    <SourceCell key={periods[index].code} comparison={comparison} onOpenEvidence={onOpenEvidence} />
+                    <SourceCell key={periods[index].code} comparison={comparison}
+                      onOpenEvidence={onOpenEvidence} onOpenSurveyField={props.onOpenSurveyField} />
                   ))}
                   <td>{row.comparisons.map(({ status }, index) => (
                     <div className="assessment-result" key={periods[index].code}>
@@ -203,6 +219,29 @@ export function AssessmentSummary(props: AssessmentSummaryProps) {
         </div>
         <p className="assessment-context">Các khác biệt giữa nguồn cần được chuyên viên kiểm tra trước khi đưa ra kết luận.</p>
       </section>
+      <details className="assessment-review" aria-label="Nguồn gốc và biến động">
+        <summary>Nguồn gốc và biến động</summary>
+        {periods.map(period => {
+          const source = period.source;
+          const entries = source?.correspondence === "CONFIRMED" ? source.attributes?.attributes.filter(item =>
+            item.state === "VERIFIED" && item.id && item.evidence.length > 0 &&
+            (item.validFrom || item.validTo || item.code === "LAND_ORIGIN" || item.code === "LAND_USE_HISTORY")) : [];
+          if (!source || source.correspondence !== "CONFIRMED" || !entries?.length) {
+            return <p key={period.code}>{period.label} · Chưa có chứng cứ về quá trình sử dụng.</p>;
+          }
+          return <section key={period.code} aria-label={period.label}>
+            <ul>{entries.map(item => <li key={item.id}>
+              <strong>{item.label}</strong>
+              {(typeof item.value === "string" || typeof item.value === "number") && <> · {item.value}</>}
+              {(item.validFrom || item.validTo) && <> · {item.validFrom ?? "…"} → {item.validTo ?? "…"}</>}
+              {item.evidence.map(link => <button type="button" key={link.id} onClick={() => {
+                if (item.id) onOpenEvidence({ linkId: link.id, attributeId: item.id,
+                  parcelVersionId: source.parcel.id, datasetVersionId: source.datasetVersionId });
+              }}>Mở chứng cứ</button>)}
+            </li>)}</ul>
+          </section>;
+        })}
+      </details>
       <PlanningSummary results={planningResults} actions={props} />
       <section className="assessment-notes" aria-label="Ghi chú của chuyên viên">
         <h3>Ghi chú của chuyên viên</h3>

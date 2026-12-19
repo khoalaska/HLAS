@@ -72,11 +72,11 @@ describe("Tổng hợp kết quả thẩm định", () => {
     render(<ViewerHarness />);
     expect(fetchMock).not.toHaveBeenCalled();
     const name = within(comparisonRow("Người sử dụng đất"));
-    fireEvent.click(name.getByRole("button", { name: "Mở vùng tài liệu" }));
-    fireEvent.click(within(comparisonRow("Diện tích khai báo")).getByRole("button", { name: "Mở vùng tài liệu" }));
+    fireEvent.click(within(name.getAllByRole("cell")[0]).getByRole("button", { name: "Tên tổng hợp" }));
+    fireEvent.click(within(comparisonRow("Diện tích khai báo")).getByRole("button", { name: /^100/ }));
     expect(input.onOpenDocumentRegion).toHaveBeenNthCalledWith(1, { documentId: "doc-1", regionId: "region-user" });
     expect(input.onOpenDocumentRegion).toHaveBeenNthCalledWith(2, { documentId: "doc-1", regionId: "region-area" });
-    fireEvent.click(name.getByRole("button", { name: "Mở chứng cứ" }));
+    fireEvent.click(within(name.getAllByRole("cell")[1]).getByRole("button", { name: "Tên tổng hợp" }));
     const preview = await screen.findByRole("table", { name: "Mục kê mẫu · C5" });
     expect(within(preview).getByText("C5")).toBeTruthy();
     expect(within(preview).getByText("Tên tổng hợp")).toBeTruthy();
@@ -111,6 +111,19 @@ describe("Tổng hợp kết quả thẩm định", () => {
     expect(planning.queryByText("0%")).toBeNull();
   });
 
+  it("mở ô chứng cứ của thửa khảo sát mà không xác nhận liên hệ lịch sử", () => {
+    const onOpenSurveyField = vi.fn();
+    const field = { code: "REGISTER_LAND_USER", label: "Người sử dụng", value: "Tên tổng hợp",
+      unit: null, source: "nguồn", worksheet: "Tờ 51", cell: "F33" };
+    render(<AssessmentSummary {...props()} historicalSources={{}} onOpenSurveyField={onOpenSurveyField}
+      surveySources={{ CADASTRAL_2014: { id: "vector", sheet: "51", parcel: "27", fields: [field] } }} />);
+    const row = within(comparisonRow("Người sử dụng đất"));
+    expect(row.getByText("Cần xác minh")).toBeTruthy();
+    expect(row.queryByText("Khớp", { exact: true })).toBeNull();
+    fireEvent.click(within(row.getAllByRole("cell")[2]).getByRole("button", { name: "Tên tổng hợp" }));
+    expect(onOpenSurveyField).toHaveBeenCalledWith(field);
+  });
+
   it("cập nhật kết quả và nhóm cần rà soát khi dữ liệu hồ sơ thay đổi", () => {
     const input = props();
     const { rerender } = render(<AssessmentSummary {...input} />);
@@ -124,7 +137,7 @@ describe("Tổng hợp kết quả thẩm định", () => {
     } }} />);
     expect(nameRow.getByText("Sai lệch", { exact: true })).toBeTruthy();
     expect(nameRow.queryByText("Khớp", { exact: true })).toBeNull();
-    expect(nameRow.queryByRole("button", { name: "Mở vùng tài liệu" })).toBeNull();
+    expect(nameRow.queryByRole("button", { name: "Tên đã sửa" })).toBeNull();
     expect(screen.getByText("Người sử dụng đất · Năm 1997")).toBeTruthy();
   });
 });

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EvidenceViewer, locatorLabel, type EvidenceSelection } from "./EvidenceViewer";
+import { EvidenceViewer, evidencePageScale, locatorLabel, worksheetContentBox, type EvidenceSelection } from "./EvidenceViewer";
 import { bboxIsValid, type Evidence } from "./documentApi";
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -36,6 +36,27 @@ afterEach(() => {
 });
 
 describe("EvidenceViewer", () => {
+  it("tính vừa trang, vừa chiều rộng và render theo tỷ lệ zoom", () => {
+    expect(evidencePageScale(800, 600, 600, 300, "page", 1)).toBe(.5);
+    expect(evidencePageScale(800, 600, 600, 300, "width", 1)).toBe(.75);
+    expect(evidencePageScale(800, 600, 600, 300, "width", 1.5)).toBe(1.125);
+    expect(evidencePageScale(0, 600, 600, 300, "page", 1)).toBe(1);
+  });
+  it("fit bảng tính bỏ phần giấy trắng và giữ toàn bộ bảng", () => {
+    const width = 160;
+    const height = 160;
+    const pixels = new Uint8ClampedArray(width * height * 4).fill(255);
+    expect(worksheetContentBox(pixels, width, height)).toBeNull();
+    for (let y = 22; y < 82; y++) {
+      for (let x = 24; x < 124; x++) {
+        if (y !== 22 && y !== 81 && x !== 24 && x !== 123) continue;
+        const index = (y * width + x) * 4;
+        pixels.fill(0, index, index + 3);
+      }
+    }
+    expect(worksheetContentBox(pixels, width, height)).toEqual([.1, .0875, .825, .5625]);
+  });
+
   it("chỉ đọc đúng sheet và dải ô bằng liên kết chứng cứ", async () => {
     fetchMock.mockResolvedValueOnce(Response.json(workbookEvidence)).mockResolvedValueOnce(Response.json({
       sheet: "Mục kê mẫu",

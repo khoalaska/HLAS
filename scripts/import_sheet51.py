@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unicodedata
 from collections import Counter
 from decimal import Decimal
@@ -39,6 +40,16 @@ REGISTER_FIELDS = (
 UNICODE_REGISTER_FONTS = {
     "arial", "arial narrow", "times new roman", "calibri", "tahoma", "segoe ui", "cambria", "aptos",
 }
+
+
+# Mã ABC của font .VnTime theo bảng đối chiếu VietUnicode.
+TCVN3_LOWERCASE = dict(zip(
+    bytes.fromhex("B5 B8 B6 B7 B9 A8 BB BE BC BD C6 A9 C7 CA C8 C9 CB AE CC D0 CE CF D1 "
+                  "AA D2 D5 D3 D4 D6 D7 DD D8 DC DE DF E3 E1 E2 E4 AB E5 E8 E6 E7 E9 "
+                  "AC EA ED EB EC EE EF F3 F1 F2 F4 AD F5 F8 F6 F7 F9 FA FD FB FC FE").decode("latin-1"),
+    "àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ",
+    strict=True,
+))
 
 
 def _register_unsigned_integer(cell, xlrd):
@@ -73,45 +84,50 @@ def _register_value(book, sheet, row, column, field_type, xlrd):
     if column == 2:
         xf = book.xf_list[sheet.cell_xf_index(row, column)]
         font = book.font_list[xf.font_index].name.casefold()
-        # Văn bản font mã cũ chờ giải mã; không lưu dưới dạng tên đã đọc.
-        if font not in UNICODE_REGISTER_FONTS or any(unicodedata.category(ch).startswith("C") for ch in normalized):
+        if font == ".vntime":
+            # Chừa nguyên những ô có font trộn hoặc ký tự ngoài bảng mã đã đối chiếu.
+            if sheet.rich_text_runlist_map.get((row, column)) or any(
+                ord(char) > 127 and char not in TCVN3_LOWERCASE for char in raw
+            ):
+                return None, "unreadable_cells"
+            normalized = unicodedata.normalize("NFC", "".join(TCVN3_LOWERCASE.get(char, char) for char in raw.strip()))
+        elif font not in UNICODE_REGISTER_FONTS:
+            return None, "unreadable_cells"
+        if any(unicodedata.category(char).startswith("C") for char in normalized):
             return None, "unreadable_cells"
     elif not re.fullmatch(r"[A-Za-z0-9]{1,30}", normalized):
         return None, "unreadable_cells"
     return (normalized, raw), None
 
 
-def read_register(path: Path, sheet_name: str, pilot_rows: dict[str, int]):
+def read_register(path: Path, sheet_name: str, pilot_rows: dict[str, int] | None, sheet_number: str):
     import xlrd
 
-    workbook = xlrd.open_workbook(file_contents=path.read_bytes(), formatting_info=True)
+    try:
+        workbook = xlrd.open_workbook(file_contents=path.read_bytes(), formatting_info=True)
+    except (xlrd.XLRDError, UnicodeError) as error:
+        raise ValueError("Không đọc được cấu trúc XLS gốc.") from error
     try:
         try:
             sheet = workbook.sheet_by_name(sheet_name)
         except xlrd.XLRDError as exc:
             raise ValueError("Không tìm thấy tên sheet đã chỉ định trong sổ mục kê.") from exc
         if sheet.nrows < 7 or sheet.ncols < 8:
-            raise ValueError("Sheet không có cấu trúc sổ mục kê tờ 51.")
+            raise ValueError("Sheet không có cấu trúc sổ mục kê.")
         for cell, expected in REGISTER_HEADERS.items():
             value = sheet.cell_value(int(cell[1:]) - 1, ord(cell[0]) - ord("A"))
             if not isinstance(value, str) or unicodedata.normalize("NFC", value.strip()) != expected:
                 raise ValueError(f"Tiêu đề sổ mục kê không khớp mẫu tại ô {cell}.")
 
-        if not pilot_rows or any(not isinstance(row, int) or not 7 <= row <= sheet.nrows
-                                 for row in pilot_rows.values()):
-            raise ValueError("Danh sách hàng khảo sát trống hoặc nằm ngoài vùng dữ liệu.")
-        if len(set(pilot_rows.values())) != len(pilot_rows):
-            raise ValueError("Hai số thửa cùng trỏ tới một hàng mục kê.")
-
-        # A chỉ ghi lại số tờ ở đầu nhóm; kiểm tra cột B trên đúng hàng khảo sát.
+        # Lấy số tờ từ cột A; số thửa chỉ có nghĩa trong đúng nhóm tờ.
         indices = {}
         collisions = set()
-        in_sheet51 = False
+        current_sheet = None
         for index in range(6, sheet.nrows):
             marker = sheet.cell(index, 0)
             if str(marker.value).strip():
-                in_sheet51 = _register_unsigned_integer(marker, xlrd) == "51"
-            if not in_sheet51:
+                current_sheet = _register_unsigned_integer(marker, xlrd)
+            if current_sheet != sheet_number:
                 continue
             parcel = _register_unsigned_integer(sheet.cell(index, 1), xlrd)
             if parcel is None:
@@ -120,8 +136,16 @@ def read_register(path: Path, sheet_name: str, pilot_rows: dict[str, int]):
                 collisions.add(parcel)
             indices[parcel] = index + 1
 
+        if pilot_rows is None:
+            pilot_rows = {parcel: row for parcel, row in indices.items() if parcel not in collisions}
+        if not pilot_rows or any(not isinstance(row, int) or not 7 <= row <= sheet.nrows
+                                 for row in pilot_rows.values()):
+            raise ValueError("Danh sách hàng khảo sát trống hoặc nằm ngoài vùng dữ liệu.")
+        if len(set(pilot_rows.values())) != len(pilot_rows):
+            raise ValueError("Hai số thửa cùng trỏ tới một hàng mục kê.")
+
         records = []
-        stats = Counter(missing_cells=0, unreadable_cells=0, attributes=0)
+        stats = Counter(missing_cells=0, unreadable_cells=0, attributes=0, conflicting_parcels=len(collisions))
         for number, row in pilot_rows.items():
             if number in collisions:
                 raise ValueError(f"Số thửa bị lặp trong sổ tại ô B{row}.")
@@ -150,6 +174,7 @@ def trace_boundaries(cad_path: Path, polygon_csv: Path, parcel_numbers: set[str]
     import math
 
     import ezdxf
+    from cadastral_boundary_rules import boundary_role_index, straight_coordinates
     from shapely import from_wkt
     from shapely.errors import GEOSException
     from shapely.geometry import LineString, Point, box
@@ -217,26 +242,22 @@ def trace_boundaries(cad_path: Path, polygon_csv: Path, parcel_numbers: set[str]
     drawing = ezdxf.readfile(cad_path)
     modelspace = drawing.modelspace()
 
-    # Dùng đúng lớp NOI và các loại đoạn thẳng của khảo sát tờ 51.
+    with cad_path.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    roles = boundary_role_index(modelspace, digest)
+    review["excluded_technical_grid"] = 0
+    review["excluded_review"] = 0
     lines = []
     handles = []
     for entity in modelspace:
         if entity.dxf.layer.upper() != "NOI":
             continue
-        if entity.dxftype() == "LINE":
-            vertices = [entity.dxf.start, entity.dxf.end]
-        elif entity.dxftype() == "LWPOLYLINE" and not entity.has_arc:
-            vertices = list(entity.vertices_in_wcs())
-            if entity.closed and vertices and vertices[0] != vertices[-1]:
-                vertices.append(vertices[0])
-        else:
+        role = roles.get(entity.dxf.handle)
+        if role and role["role"] in ("TECHNICAL_GRID", "REVIEW"):
+            review["excluded_" + role["role"].lower()] += 1
             continue
-        if len(vertices) < 2 or not all(math.isfinite(v.x) and math.isfinite(v.y) and math.isfinite(v.z) for v in vertices):
-            continue
-        if any(v.z != vertices[0].z for v in vertices):
-            continue
-        points = [(v.x, v.y) for v in vertices]
-        if len(set(points)) < 2:
+        points = straight_coordinates(entity)
+        if not points:
             continue
         line = LineString(points)
         if line.intersects(window):
@@ -293,7 +314,7 @@ TEST_DATABASE = "hlas_data01_test"
 IMPORT_NAMESPACE = UUID("ce8566ba-217f-44ef-b54e-f06ee6091376")
 
 
-def read_pilot(path):
+def read_pilot(path, sheet_number="51"):
     rows = {}
     positions = set()
     with path.open(encoding="utf-8-sig", newline="") as stream:
@@ -301,8 +322,8 @@ def read_pilot(path):
         if not {"sheet_candidate", "parcel_number", "excel_row"} <= set(reader.fieldnames or ()):
             raise ValueError("CSV pilot thiếu cột tờ, thửa hoặc dòng Excel.")
         for entry in reader:
-            if entry["sheet_candidate"] != "51":
-                raise ValueError("CSV pilot chứa tờ ngoài phạm vi 51.")
+            if entry["sheet_candidate"] != sheet_number:
+                raise ValueError("CSV pilot chứa số tờ khác yêu cầu.")
             number, row = entry["parcel_number"], entry["excel_row"]
             if not re.fullmatch(r"[1-9][0-9]{0,29}", number or "") or not re.fullmatch(r"[1-9][0-9]{0,4}", row or ""):
                 raise ValueError("Số thửa hoặc dòng Excel trong CSV pilot không hợp lệ.")
@@ -345,9 +366,9 @@ def build_payload(args):
         raise ValueError("Importer tờ 51 hiện dùng tệp XLS gốc.")
     if args.cad and args.cad.suffix.lower() != ".dxf":
         raise ValueError("Truy vết ranh cần tệp DXF gốc.")
-    pilot_rows = read_pilot(args.pilot)
+    pilot_rows = read_pilot(args.pilot, args.sheet_number) if args.pilot else None
     workbook = source_metadata(args.workbook, root, "application/vnd.ms-excel", "CADASTRAL_REGISTER")
-    parcels, excel_report = read_register(args.workbook, args.sheet, pilot_rows)
+    parcels, excel_report = read_register(args.workbook, args.sheet, pilot_rows, args.sheet_number)
     # Đối chiếu hash lại để tránh ghi nguồn vừa thay đổi trong lúc đọc.
     if workbook != source_metadata(args.workbook, root, "application/vnd.ms-excel", "CADASTRAL_REGISTER"):
         raise ValueError("Tệp Excel đã thay đổi trong lúc đọc.")
@@ -367,8 +388,8 @@ def build_payload(args):
 
     for parcel in parcels:
         if args.apply:
-            parcel["parcel_id"] = stable_id(args.version, "51", parcel["number"])
-            parcel["version_id"] = stable_id(args.version, "51", parcel["number"], "version")
+            parcel["parcel_id"] = stable_id(args.version, args.sheet_number, parcel["number"])
+            parcel["version_id"] = stable_id(args.version, args.sheet_number, parcel["number"], "version")
             for field in parcel["fields"]:
                 field["record_id"] = stable_id(parcel["version_id"], field["key"], workbook["sha256"], field["cell"])
         if args.geometry and parcel["number"] in traces:
@@ -377,12 +398,12 @@ def build_payload(args):
     report = {"mode": "apply" if args.apply else "dry-run", "parcel_count": len(parcels),
               "field_count": sum(len(parcel["fields"]) for parcel in parcels), "excel": excel_report,
               "cad": cad_report, "geometries_selected": len(traces) if args.geometry else 0}
-    payload = {"workbook": workbook, "cad": cad, "sheet": args.sheet, "parcels": parcels,
+    payload = {"workbook": workbook, "cad": cad, "sheet": args.sheet, "sheet_number": args.sheet_number, "parcels": parcels,
                "actor": str(args.actor), "version": str(args.version), "geometry": args.geometry}
     return payload, report
 
 
-def apply_to_postgis(payload, port):
+def apply_to_postgis(payload, port, database=TEST_DATABASE):
     encoded = base64.b64encode(json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")).decode("ascii")
     sql = r"""
 \set ON_ERROR_STOP on
@@ -395,28 +416,203 @@ CREATE TEMP TABLE data01_payload (encoded text NOT NULL) ON COMMIT DROP;
 COPY pg_temp.data01_payload FROM stdin;
 """ + encoded + "\n\\.\n" + IMPORT_SQL
     env = dict(os.environ, PGCLIENTENCODING="UTF8", PGCONNECT_TIMEOUT="5")
-    command = ["psql", "-X", "-w", "-q", "-A", "-t", "-h", "127.0.0.1", "-p", str(port), "-d", TEST_DATABASE]
+    command = ["psql", "-X", "-w", "-q", "-A", "-t", "-h", "127.0.0.1", "-p", str(port), "-d", database]
     result = subprocess.run(command, input=sql, encoding="utf-8", capture_output=True, env=env, check=False)
     if result.returncode:
         raise ValueError("PostGIS từ chối lượt nhập. " + result.stderr.strip())
-    print(json.dumps({"committed_to": TEST_DATABASE, "version": payload["version"]}, ensure_ascii=False))
+    print(json.dumps({"committed_to": database, "version": payload["version"]}, ensure_ascii=False))
+
+
+def inventory(directory: Path):
+    import xlrd
+
+    counts = Counter(files=0, matching_sheets=0, unsupported_files=0, rows=0, fields=0,
+                     duplicate_keys=0, unreadable_cells=0, missing_cells=0)
+    seen = set()
+    for path in sorted(directory.glob("*.xls")):
+        counts["files"] += 1
+        matching = False
+        try:
+            book = xlrd.open_workbook(path, formatting_info=True, on_demand=True)
+        except (xlrd.XLRDError, UnicodeError, OSError):
+            counts["unreadable_files"] += 1
+            continue
+        try:
+            for sheet in book.sheets():
+                if sheet.nrows < 7 or sheet.ncols < 8:
+                    continue
+                if any(unicodedata.normalize("NFC", str(sheet.cell_value(int(cell[1:]) - 1,
+                        ord(cell[0]) - ord("A"))).strip()) != expected for cell, expected in REGISTER_HEADERS.items()):
+                    continue
+                matching = True
+                counts["matching_sheets"] += 1
+                number = None
+                for row in range(6, sheet.nrows):
+                    marker = sheet.cell(row, 0)
+                    if str(marker.value).strip():
+                        number = _register_unsigned_integer(marker, xlrd)
+                    parcel = _register_unsigned_integer(sheet.cell(row, 1), xlrd)
+                    if not number or not parcel:
+                        continue
+                    key = (number, parcel)
+                    if key in seen:
+                        counts["duplicate_keys"] += 1
+                    seen.add(key)
+                    counts["rows"] += 1
+                    for column, _, _, field_type, _ in REGISTER_FIELDS:
+                        value, reason = _register_value(book, sheet, row, ord(column) - ord("A"), field_type, xlrd)
+                        counts[reason or "fields"] += 1
+        finally:
+            book.release_resources()
+        if not matching:
+            counts["unsupported_files"] += 1
+    counts["unique_sheet_parcel_keys"] = len(seen)
+    return counts
+
+
+def survey_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as output:
+        temp = Path(output.name)
+        try:
+            json.dump(value, output, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        except BaseException:
+            output.close()
+            temp.unlink(missing_ok=True)
+            raise
+    temp.replace(path)
+
+
+def survey_workbooks(directory, storage_root):
+    import xlrd
+
+    for path in sorted(directory.glob("*.xls")):
+        try:
+            book = xlrd.open_workbook(path, formatting_info=True, on_demand=True)
+        except (xlrd.XLRDError, UnicodeError, OSError):
+            continue
+        try:
+            for sheet in book.sheets():
+                if sheet.nrows < 7 or sheet.ncols < 8 or any(
+                    unicodedata.normalize("NFC", str(sheet.cell_value(int(cell[1:]) - 1,
+                        ord(cell[0]) - ord("A"))).strip()) != expected
+                    for cell, expected in REGISTER_HEADERS.items()
+                ):
+                    continue
+                numbers = {_register_unsigned_integer(sheet.cell(row, 0), xlrd) for row in range(6, sheet.nrows)}
+                metadata = source_metadata(path, storage_root, "application/vnd.ms-excel", "CADASTRAL_REGISTER")
+                for number in sorted(value for value in numbers if value and not value.startswith("0")):
+                    try:
+                        records, _ = read_register(path, sheet.name, None, number)
+                    except ValueError:
+                        continue
+                    yield metadata, sheet.name, number, records
+        finally:
+            book.release_resources()
+
+
+def write_survey(args, payload):
+    from shapely import from_wkt
+    from shapely.geometry import mapping
+
+    output = args.survey_output.resolve()
+    original = args.storage_root.resolve(strict=True)
+    repository = Path(__file__).resolve().parents[1]
+    if output in (original, repository) or original in output.parents or repository in output.parents:
+        raise ValueError("Kho khảo sát phải nằm ngoài dữ liệu gốc và repository.")
+    sources = {}
+    details = {}
+    conflicts = set()
+    geometries = {}
+
+    def remember(metadata, kind):
+        digest = metadata["sha256"]
+        sources[digest] = dict(id=digest, label=metadata["name"], key=metadata["key"], kind=kind)
+        return digest
+
+    def collect(metadata, worksheet, sheet, parcels):
+        digest = remember(metadata, "XLS")
+        for parcel in parcels:
+            number = parcel["number"]
+            identifier = stable_id("survey-2014", sheet, number)
+            if identifier in details:
+                conflicts.add(identifier)
+                continue
+            fields = [dict(code=field["key"], label=field["label"], value=field["value"],
+                           unit=field["unit"], source=digest, worksheet=worksheet, cell=field["cell"], raw=field["raw"])
+                      for field in parcel["fields"]]
+            detail = dict(id=identifier, sheet=sheet, parcel=number, fields=fields)
+            if parcel.get("geometry") and fields:
+                trace = parcel["geometry"]
+                shape = from_wkt(trace["wkt"])
+                if shape.is_valid and shape.area > 0:
+                    geometries[identifier] = dict(id=identifier, extent=list(shape.bounds), geometry=mapping(shape))
+                    detail["boundary"] = dict(source=remember(payload["cad"], "CAD"),
+                        handles=trace["boundary_handles"], labels=trace["label_handles"])
+            details[identifier] = detail
+
+    collect(payload["workbook"], payload["sheet"], payload["sheet_number"], payload["parcels"])
+    if args.register_directory:
+        # Giữ tờ đã đối chiếu và cách ly mọi khóa bị lặp ở các tờ bổ sung.
+        for workbook, sheet, number, records in survey_workbooks(args.register_directory, original):
+            if number != payload["sheet_number"]:
+                collect(workbook, sheet, number, records)
+    sheets = {}
+    used_sources = set()
+    for identifier, detail in details.items():
+        if identifier in conflicts:
+            continue
+        locator = sheets.setdefault(detail["sheet"], {})
+        locator[detail["parcel"]] = identifier
+        used_sources.update(field["source"] for field in detail["fields"])
+        if detail.get("boundary"):
+            used_sources.add(detail["boundary"]["source"])
+        survey_json(output / "parcels" / (identifier + ".json"), detail)
+    for sheet, mapping_by_number in sheets.items():
+        survey_json(output / "sheets" / (sheet + ".json"), mapping_by_number)
+
+    vector = [shape for identifier, shape in geometries.items() if identifier not in conflicts]
+    survey_json(output / "vector.json", {"sha256": payload["cad"]["sha256"], "features": vector})
+    survey_json(output / "survey-sources.json", {"sources": [sources[key] for key in sorted(used_sources)]})
+    return {"survey_parcels": len(details) - len(conflicts), "survey_interactive": len(vector),
+            "interactive_fields": sum(len(details[item["id"]]["fields"]) for item in vector),
+            "excluded_conflicts": len(conflicts), "sheets": len(sheets)}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--workbook", type=Path, required=True, help="File XLS gốc của tờ 51")
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--workbook", type=Path, help="File XLS gốc")
+    inputs.add_argument("--inventory", type=Path, help="Kiểm kê chỉ đọc các tệp XLS cùng mẫu")
+    parser.add_argument("--sheet-number", default="51", help="Số tờ ghi trong cột A")
     parser.add_argument("--sheet", default="Sheet1", help="Tên sheet chính xác trong XLS")
-    parser.add_argument("--pilot", type=Path, required=True, help="CSV pilot đối chiếu số thửa với dòng Excel")
+    parser.add_argument("--pilot", type=Path, help="CSV đối chiếu số thửa với dòng Excel")
     parser.add_argument("--cad", type=Path, help="DXF gốc để truy vết handle đường ranh")
     parser.add_argument("--polygons", type=Path, help="polygons_review.csv từ khảo sát tờ 51")
-    parser.add_argument("--storage-root", type=Path, required=True, help="Kho gốc đã chứa các tệp, chế độ chỉ đọc")
+    parser.add_argument("--storage-root", type=Path, help="Kho gốc đã chứa các tệp, chế độ chỉ đọc")
     parser.add_argument("--geometry", action="store_true", help="Chuẩn bị CANDIDATE cho phiên bản đã duyệt CRS")
+    parser.add_argument("--survey-output", type=Path, help="Kho khảo sát CAD gốc tách riêng")
+    parser.add_argument("--register-directory", type=Path, help="Bổ sung sổ mục kê cùng mẫu cho tra cứu")
     parser.add_argument("--dry-run", action="store_true", help="Thống kê nguồn và ứng viên, không kết nối database")
-    parser.add_argument("--apply", action="store_true", help="Ghi vào hlas_data01_test bằng transaction")
+    parser.add_argument("--apply", action="store_true", help="Nhập nháp vào database thử nghiệm")
+    parser.add_argument("--database", choices=(TEST_DATABASE, "hlas_final_integration_test"), default=TEST_DATABASE)
     parser.add_argument("--port", type=int, help="Cổng PostgreSQL loopback của database thử nghiệm")
     parser.add_argument("--actor", type=UUID, help="UUID tài khoản ADMIN đang hoạt động")
     parser.add_argument("--version", type=UUID, help="UUID phiên bản CADASTRAL_2014 DRAFT có sẵn")
     args = parser.parse_args()
+    if args.inventory:
+        if args.apply or args.geometry or args.pilot or args.cad or args.polygons:
+            parser.error("--inventory chỉ dùng để kiểm kê XLS.")
+        print(json.dumps(inventory(args.inventory), ensure_ascii=False))
+        return 0
+    if not args.storage_root or not re.fullmatch(r"[1-9][0-9]{0,29}", args.sheet_number):
+        parser.error("Cần kho gốc và số tờ hợp lệ.")
+    if args.cad and (args.sheet_number != "51" or not args.pilot):
+        parser.error("Truy vết CAD hiện chỉ hỗ trợ tờ 51 với CSV đối chiếu.")
+    if args.survey_output and (args.apply or args.dry_run or not args.geometry or not args.cad):
+        parser.error("Xuất khảo sát cần DXF, ranh đối chiếu và --geometry; không kết hợp ghi DB hoặc dry-run.")
+    if args.register_directory and not args.survey_output:
+        parser.error("--register-directory chỉ dùng với --survey-output.")
     if args.dry_run and args.apply:
         parser.error("Chọn dry-run hoặc apply.")
     if bool(args.cad) != bool(args.polygons) or (args.geometry and not args.cad):
@@ -425,9 +621,12 @@ def main():
         parser.error("--apply cần cổng thử nghiệm, --version và --actor.")
     try:
         payload, report = build_payload(args)
+        if args.survey_output:
+            report.update(write_survey(args, payload))
+            report["mode"] = "survey"
         print(json.dumps(report, ensure_ascii=False), flush=True)
         if args.apply:
-            apply_to_postgis(payload, args.port)
+            apply_to_postgis(payload, args.port, args.database)
     except (ValueError, OSError, ImportError) as error:
         print(f"DATA-01: {error}", file=sys.stderr)
         return 1
@@ -455,8 +654,8 @@ DECLARE
     region_id uuid;
     shape public.geometry;
 BEGIN
-    IF current_database() <> 'hlas_data01_test' THEN
-        RAISE EXCEPTION 'Database đích phải là hlas_data01_test.';
+    IF current_database() NOT IN ('hlas_data01_test', 'hlas_final_integration_test') THEN
+        RAISE EXCEPTION 'Database đích phải là database thử nghiệm DATA-01 hoặc FINAL INTEGRATION.';
     END IF;
     SELECT convert_from(decode(encoded, 'base64'), 'UTF8')::jsonb INTO STRICT batch FROM pg_temp.data01_payload;
     IF NOT EXISTS (SELECT 1 FROM hlas.users WHERE id = (batch ->> 'actor')::uuid AND role = 'ADMIN' AND status = 'ACTIVE') THEN
@@ -510,12 +709,12 @@ BEGIN
         END IF;
     END LOOP;
 
-    SELECT * INTO sheet FROM hlas.map_sheets WHERE dataset_version_id = target.id AND sheet_number = '51';
+    SELECT * INTO sheet FROM hlas.map_sheets WHERE dataset_version_id = target.id AND sheet_number = batch ->> 'sheet_number';
     IF NOT FOUND THEN
         INSERT INTO hlas.map_sheets (dataset_version_id, sheet_number, source_file_id)
-        VALUES (target.id, '51', workbook_id) RETURNING * INTO sheet;
+        VALUES (target.id, batch ->> 'sheet_number', workbook_id) RETURNING * INTO sheet;
     ELSIF sheet.source_file_id <> workbook_id AND (cad_id IS NULL OR sheet.source_file_id <> cad_id) THEN
-        RAISE EXCEPTION 'Tờ 51 đã tồn tại với nguồn khác.';
+        RAISE EXCEPTION 'Tờ địa chính đã tồn tại với nguồn khác.';
     END IF;
 
     FOR parcel IN SELECT jsonb_array_elements(batch -> 'parcels')
